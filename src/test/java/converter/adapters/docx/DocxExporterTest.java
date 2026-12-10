@@ -1,0 +1,315 @@
+package converter.adapters.docx;
+
+import converter.application.service.DefaultTextBinder;
+import converter.domain.geometry.PageGeometry;
+import converter.domain.image.PageImage;
+import converter.domain.page.DocumentContent;
+import converter.domain.table.TableGraph;
+import converter.domain.text.TextBlock;
+import converter.domain.text.TextFragment;
+import converter.domain.text.TextLine;
+import converter.domain.text.TextStyle;
+import org.apache.poi.util.Units;
+import org.apache.poi.xwpf.usermodel.ParagraphAlignment;
+import org.apache.poi.xwpf.usermodel.XWPFDocument;
+import org.apache.poi.xwpf.usermodel.XWPFParagraph;
+import org.apache.poi.xwpf.usermodel.XWPFRun;
+import org.apache.poi.xwpf.usermodel.XWPFTable;
+import org.apache.poi.xwpf.usermodel.XWPFTableCell;
+import org.junit.jupiter.api.Test;
+import org.openxmlformats.schemas.drawingml.x2006.wordprocessingDrawing.CTAnchor;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTFramePr;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTSectPr;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblPPr;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STBorder;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STHAnchor;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STPageOrientation;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTextDirection;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STVAnchor;
+
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class DocxExporterTest {
+
+    @Test
+    void writesTableWithoutMerges() throws IOException {
+        XWPFDocument document = export(graph(true));
+
+        assertEquals(1, document.getTables().size());
+        XWPFTable table = document.getTables().get(0);
+        assertEquals(2, table.getRows().size());
+        assertEquals(2, table.getRow(0).getTableCells().size());
+        assertEquals(2, table.getRow(1).getTableCells().size());
+    }
+
+    @Test
+    void writesMergedRowAsSingleCell() throws IOException {
+        XWPFDocument document = export(graph(false));
+
+        XWPFTable table = document.getTables().get(0);
+        assertEquals(1, table.getRow(0).getTableCells().size());
+        assertEquals(2, table.getRow(1).getTableCells().size());
+    }
+
+    @Test
+    void writesOneTablePerGraph() throws IOException {
+        XWPFDocument document = export(graph(true), graph(false));
+
+        assertEquals(2, document.getTables().size());
+    }
+
+    @Test
+    void writesCellTextAsSeparateParagraphs() throws IOException {
+        TableGraph graph = graph(true);
+        new DefaultTextBinder().bind(graph, List.of(
+                chunk("Hello", 2, 1, 8, 3),
+                chunk("world", 2, 4, 8, 6)));
+
+        XWPFDocument document = export(graph);
+
+        XWPFTableCell cell = document.getTables().get(0).getRow(0).getCell(0);
+        assertEquals(List.of("Hello", "world"), paragraphTexts(cell));
+    }
+
+    @Test
+    void writesRotatedTextDirection() throws IOException {
+        TableGraph graph = graph(true);
+        new DefaultTextBinder().bind(graph, List.of(new TextFragment("vertical", 90, 4, 12, 6, 18)));
+
+        XWPFDocument document = export(graph);
+
+        STTextDirection.Enum direction = document.getTables().get(0).getRow(1).getCell(0)
+                .getCTTc().getTcPr().getTextDirection().getVal();
+        assertEquals(STTextDirection.BT_LR, direction);
+    }
+
+    @Test
+    void writesLandscapePageForLandscapeSource() throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(
+                List.of(new PageGeometry(842, 595)), List.of(graph(true)), List.of(), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        CTSectPr section = document.getDocument().getBody().getSectPr();
+        assertNotNull(section);
+        assertEquals(STPageOrientation.LANDSCAPE, section.getPgSz().getOrient());
+    }
+
+    @Test
+    void writesSectionPerSourcePage() throws IOException {
+        TableGraph first = graph(true);
+        first.setPageIndex(0);
+        TableGraph third = graph(false);
+        third.setPageIndex(2);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(List.of(
+                new PageGeometry(595, 842), new PageGeometry(595, 842),
+                new PageGeometry(842, 595)), List.of(first, third), List.of(), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        long sectionBreaks = document.getParagraphs().stream()
+                .filter(DocxExporterTest::hasSectionBreak)
+                .count();
+        assertEquals(2, sectionBreaks); // страницы 1 и 2 завершаются разрывом секции
+        assertTrue(document.getDocument().getBody().isSetSectPr());
+        // последняя секция — ландшафтная, как третья страница PDF
+        assertEquals(STPageOrientation.LANDSCAPE,
+                document.getDocument().getBody().getSectPr().getPgSz().getOrient());
+    }
+
+    @Test
+    void writesTextBlockWithStyle() throws IOException {
+        TextStyle style = new TextStyle("Arial", 14f, true, false);
+        TextBlock block = new TextBlock(0, 20, 30, 100, 44, 0,
+                List.of(new TextLine("Title", style, 0, 20, 30, 100, 44)), style);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(
+                List.of(new PageGeometry(595, 842)), List.of(), List.of(block), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        XWPFParagraph paragraph = document.getParagraphs().stream()
+                .filter(item -> "Title".equals(item.getText()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Нет абзаца Title"));
+        XWPFRun run = paragraph.getRuns().get(0);
+        assertEquals("Arial", run.getFontFamily());
+        assertEquals(14.0, run.getFontSizeAsDouble(), 0.1);
+        assertTrue(run.isBold());
+    }
+
+    @Test
+    void writesTableSizeAndRowHeightsFromPdfGrid() throws IOException {
+        XWPFDocument document = export(graph(true));
+
+        XWPFTable table = document.getTables().get(0);
+        assertEquals(400, twips(table.getCTTbl().getTblPr().getTblW().getW()));
+        assertEquals(200, twips(table.getCTTbl().getTblGrid().getGridColArray(0).getW()));
+        assertEquals(200, twips(table.getCTTbl().getTblGrid().getGridColArray(1).getW()));
+        assertEquals(200, twips(table.getRow(0).getCtRow().getTrPr().getTrHeightArray(0).getVal()));
+    }
+
+    private static int twips(Object value) {
+        return ((java.math.BigInteger) value).intValue();
+    }
+
+    @Test
+    void writesCenteredCellText() throws IOException {
+        TableGraph graph = graph(true);
+        new DefaultTextBinder().bind(graph, List.of(chunk("mid", 3, 3, 7, 5)));
+
+        XWPFDocument document = export(graph);
+
+        XWPFTableCell cell = document.getTables().get(0).getRow(0).getCell(0);
+        assertEquals(ParagraphAlignment.CENTER, cell.getParagraphs().get(0).getAlignment());
+        assertEquals(10.0, cell.getParagraphs().get(0).getRuns().get(0)
+                .getFontSizeAsDouble(), 0.1);
+    }
+
+    @Test
+    void positionsTableAbsolutelyOnPage() throws IOException {
+        XWPFDocument document = export(graph(true));
+
+        CTTblPPr position = document.getTables().get(0).getCTTbl().getTblPr().getTblpPr();
+        assertEquals(STVAnchor.PAGE, position.getVertAnchor());
+        assertEquals(STHAnchor.PAGE, position.getHorzAnchor());
+        assertEquals(0, twips(position.getTblpX()));
+        assertEquals(0, twips(position.getTblpY()));
+    }
+
+    @Test
+    void positionsTextLinesAbsolutelyOnPage() throws IOException {
+        TextStyle style = new TextStyle("Arial", 10f, false, false);
+        TextBlock block = new TextBlock(0, 20, 30, 100, 40, 0,
+                List.of(new TextLine("Line", style, 0, 20, 30, 60, 40)), style);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(
+                List.of(new PageGeometry(595, 842)), List.of(), List.of(block), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        XWPFParagraph paragraph = document.getParagraphs().stream()
+                .filter(item -> "Line".equals(item.getText()))
+                .findFirst()
+                .orElseThrow();
+        CTFramePr frame = paragraph.getCTP().getPPr().getFramePr();
+        assertEquals(STVAnchor.PAGE, frame.getVAnchor());
+        assertEquals(STHAnchor.PAGE, frame.getHAnchor());
+        assertEquals(400, twips(frame.getX()));   // 20 pt * 20
+        assertEquals(600, twips(frame.getY()));   // 30 pt * 20
+    }
+
+    @Test
+    void writesNilBordersWherePdfHasNoLines() throws IOException {
+        TableGraph graph = new TableGraph();
+        graph.addEdge(0, 0, 20, 0);
+        graph.addEdge(0, 10, 20, 10);
+        graph.addEdge(0, 20, 10, 20);
+        graph.addEdge(0, 0, 0, 20);
+        graph.addEdge(10, 0, 10, 20);
+        graph.addEdge(20, 0, 20, 20);
+        graph.prepare();
+
+        XWPFDocument document = export(graph);
+
+        XWPFTableCell right = document.getTables().get(0).getRow(1).getCell(1);
+        assertEquals(STBorder.NIL, right.getCTTc().getTcPr().getTcBorders().getBottom().getVal());
+        assertEquals(STBorder.SINGLE, right.getCTTc().getTcPr().getTcBorders().getTop().getVal());
+    }
+
+    @Test
+    void writesTextColor() throws IOException {
+        TextStyle style = new TextStyle("Arial", 10f, false, false, "FF0000");
+        TextBlock block = new TextBlock(0, 20, 30, 100, 44, 0,
+                List.of(new TextLine("Red", style, 0, 20, 30, 60, 44)), style);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(
+                List.of(new PageGeometry(595, 842)), List.of(), List.of(block), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        XWPFRun run = document.getParagraphs().stream()
+                .filter(item -> "Red".equals(item.getText()))
+                .findFirst()
+                .orElseThrow()
+                .getRuns().get(0);
+        assertEquals("FF0000", run.getColor());
+    }
+
+    @Test
+    void writesImageAtItsPdfPosition() throws IOException {
+        BufferedImage image = new BufferedImage(4, 4, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", png);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(List.of(new PageGeometry(595, 842)),
+                List.of(), List.of(),
+                List.of(new PageImage(0, png.toByteArray(), 20, 30, 50, 40))));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        XWPFRun run = document.getParagraphs().stream()
+                .filter(paragraph -> !paragraph.getRuns().isEmpty())
+                .findFirst()
+                .orElseThrow()
+                .getRuns().get(0);
+        assertEquals(1, run.getEmbeddedPictures().size());
+
+        CTAnchor anchor = run.getCTR().getDrawingArray(0).getAnchorArray(0);
+        assertTrue(anchor.getBehindDoc());
+        assertEquals(Units.toEMU(20), anchor.getPositionH().getPosOffset());
+        assertEquals(Units.toEMU(30), anchor.getPositionV().getPosOffset());
+        assertEquals(Units.toEMU(50), anchor.getExtent().getCx());
+        assertEquals(Units.toEMU(40), anchor.getExtent().getCy());
+    }
+
+    private static DocumentContent document(List<PageGeometry> layouts, List<TableGraph> tables,
+                                            List<TextBlock> blocks, List<PageImage> images) {
+        return DocumentContent.fromFlat(Path.of("test.pdf"), layouts, tables, blocks, images);
+    }
+
+    private static boolean hasSectionBreak(XWPFParagraph paragraph) {
+        return paragraph.getCTP().isSetPPr() && paragraph.getCTP().getPPr().isSetSectPr();
+    }
+
+    private static List<String> paragraphTexts(XWPFTableCell cell) {
+        return cell.getParagraphs().stream().map(XWPFParagraph::getText).toList();
+    }
+
+    private static TextFragment chunk(String text, float left, float top, float right, float bottom) {
+        return new TextFragment(text, 0, left, top, right, bottom);
+    }
+
+    private static XWPFDocument export(TableGraph... graphs) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(List.of(), List.of(graphs), List.of(), List.of()));
+        return new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+    }
+
+    /** Сетка 2×2; при merged == false в верхнем ряду нет вертикального разделителя. */
+    private static TableGraph graph(boolean merged) {
+        TableGraph graph = new TableGraph();
+        graph.addEdge(0, 0, 20, 0);
+        graph.addEdge(0, 10, 20, 10);
+        graph.addEdge(0, 20, 20, 20);
+        graph.addEdge(0, 0, 0, 20);
+        graph.addEdge(20, 0, 20, 20);
+        if (merged) {
+            graph.addEdge(10, 0, 10, 10);
+        }
+        graph.addEdge(10, 10, 10, 20);
+        graph.prepare();
+        return graph;
+    }
+}
