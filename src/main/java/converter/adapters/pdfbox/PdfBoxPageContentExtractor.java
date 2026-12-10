@@ -17,14 +17,22 @@ public final class PdfBoxPageContentExtractor implements PageContentExtractor {
 
     private final PDPage page;
     private final int pageIndex;
-    private final PdfBoxLineSegmentExtractor lineExtractor = new PdfBoxLineSegmentExtractor();
+    private final PdfBoxLineSegmentExtractor lineExtractor;
     private final PdfBoxTextFragmentExtractor textExtractor;
     private final PdfBoxImageExtractor imageExtractor = new PdfBoxImageExtractor();
 
     public PdfBoxPageContentExtractor(PDDocument document, PDPage page, int pageIndex) {
+        this(page, pageIndex, new PdfBoxLineSegmentExtractor(),
+                new PdfBoxTextFragmentExtractor(document));
+    }
+
+    public PdfBoxPageContentExtractor(PDPage page, int pageIndex,
+                                      PdfBoxLineSegmentExtractor lineExtractor,
+                                      PdfBoxTextFragmentExtractor textExtractor) {
         this.page = page;
         this.pageIndex = pageIndex;
-        this.textExtractor = new PdfBoxTextFragmentExtractor(document);
+        this.lineExtractor = lineExtractor;
+        this.textExtractor = textExtractor;
     }
 
     @Override

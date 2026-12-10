@@ -10,9 +10,12 @@ import java.io.IOException;
 public final class PdfBoxDocumentReader implements PdfDocumentReader {
 
     private final PDDocument document;
+    private final PdfBoxLineSegmentExtractor lineExtractor = new PdfBoxLineSegmentExtractor();
+    private final PdfBoxTextFragmentExtractor textExtractor;
 
     public PdfBoxDocumentReader(PDDocument document) {
         this.document = document;
+        this.textExtractor = new PdfBoxTextFragmentExtractor(document);
     }
 
     @Override
@@ -22,7 +25,8 @@ public final class PdfBoxDocumentReader implements PdfDocumentReader {
 
     @Override
     public PageContentExtractor page(int index) {
-        return new PdfBoxPageContentExtractor(document, document.getPage(index), index);
+        return new PdfBoxPageContentExtractor(
+                document.getPage(index), index, lineExtractor, textExtractor);
     }
 
     @Override

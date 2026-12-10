@@ -20,6 +20,10 @@ public final class FontNames {
             // префикс подмножества шрифта: ABCDEF+Arial
             name = name.substring(plus + 1);
         }
+        if (isGeneric(name)) {
+            // Служебное имя подмножества: F1, C2_0 и т.п. — берём безопасный sans-serif.
+            return TextStyle.DEFAULT.fontName();
+        }
         String lower = name.toLowerCase(Locale.ROOT);
         if (lower.contains("arial")) {
             return "Arial";
@@ -48,5 +52,14 @@ public final class FontNames {
         return name.replace('_', ' ')
                 .replaceAll("(?i)[- ]?(Bold|Italic|Oblique|Regular)", "")
                 .trim();
+    }
+
+    private static boolean isGeneric(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.matches("f\\d+")
+                || lower.matches("c\\d+(_\\d+)?")
+                || lower.matches("cidfont.*")
+                || lower.matches("font\\d*")
+                || lower.matches("tt\\d+");
     }
 }

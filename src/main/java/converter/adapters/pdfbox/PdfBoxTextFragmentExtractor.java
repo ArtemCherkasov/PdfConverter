@@ -5,15 +5,16 @@ import converter.domain.text.TextStyle;
 import org.apache.pdfbox.contentstream.operator.Operator;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.pdmodel.font.PDFontDescriptor;
+import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.pdmodel.graphics.color.PDColor;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Locale;
+import java.util.Map;
 
 /**
  * Извлекает фрагменты текста страницы вместе с их габаритами и поворотом.
@@ -23,6 +24,8 @@ import java.util.Locale;
 public final class PdfBoxTextFragmentExtractor {
 
     private final PDDocument document;
+    /** Разобранные шрифты: name-таблицу встроенного файла читаем один раз на документ. */
+    private final Map<PDFont, PdfFontIdentity> fontIdentities = new IdentityHashMap<>();
 
     public PdfBoxTextFragmentExtractor(PDDocument document) {
         this.document = document;
@@ -50,7 +53,7 @@ public final class PdfBoxTextFragmentExtractor {
         return stripper.positions();
     }
 
-    private static List<TextFragment> convert(List<ColoredPosition> positions) {
+    private List<TextFragment> convert(List<ColoredPosition> positions) {
         List<TextFragment> fragments = new ArrayList<>();
         for (ColoredPosition entry : positions) {
             TextPosition position = entry.position();
@@ -89,15 +92,10 @@ public final class PdfBoxTextFragmentExtractor {
     }
 
     /** Начертание фрагмента: гарнитура, размер, жирность, курсив и цвет. */
-    private static TextStyle style(TextPosition position, float size, int rgb) {
-        String name = position.getFont().getName();
-        PDFontDescriptor descriptor = position.getFont().getFontDescriptor();
-        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
-        boolean bold = (descriptor != null && descriptor.getFontWeight() >= 600)
-                || lower.contains("bold");
-        boolean italic = (descriptor != null && descriptor.isItalic())
-                || lower.contains("italic") || lower.contains("oblique");
-        return new TextStyle(FontNames.clean(name), size, bold, italic,
+    private TextStyle style(TextPosition position, float size, int rgb) {
+        PdfFontIdentity identity = fontIdentities.computeIfAbsent(
+                position.getFont(), PdfFontIdentity::of);
+        return new TextStyle(identity.name(), size, identity.bold(), identity.italic(),
                 String.format("%06X", rgb & 0xFFFFFF));
     }
 

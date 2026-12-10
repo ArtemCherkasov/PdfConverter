@@ -17,6 +17,8 @@ public final class TextLines {
             Comparator.comparingDouble(TextFragment::top);
     private static final Comparator<TextFragment> BY_LEFT_ASC =
             Comparator.comparingDouble(TextFragment::left);
+    /** Разрыв больше этого числа толщин считается границей колонки внутри строки. */
+    private static final float SEGMENT_GAP_FACTOR = 2.5f;
 
     private TextLines() {
     }
@@ -52,7 +54,7 @@ public final class TextLines {
             }
             float[] bounds = bounds(group);
             lines.add(new TextLine(text, dominantStyle(group), orientation,
-                    bounds[0], bounds[1], bounds[2], bounds[3]));
+                    bounds[0], bounds[1], bounds[2], bounds[3], segments(group, orientation)));
         }
         return lines;
     }
@@ -138,13 +140,52 @@ public final class TextLines {
     }
 
     private static boolean needsSpace(TextFragment previous, TextFragment current, int orientation) {
-        float gap = switch (orientation) {
+        float thickness = Math.max(thickness(previous, orientation), thickness(current, orientation));
+        return gap(previous, current, orientation) > thickness * 0.2f;
+    }
+
+    /** Разрыв вдоль направления текста между двумя фрагментами. */
+    private static float gap(TextFragment previous, TextFragment current, int orientation) {
+        return switch (orientation) {
             case 90 -> previous.top() - current.bottom();
             case 180 -> previous.left() - current.right();
             case 270 -> current.top() - previous.bottom();
             default -> current.left() - previous.right();
         };
-        float thickness = Math.max(thickness(previous, orientation), thickness(current, orientation));
-        return gap > thickness * 0.2f;
+    }
+
+    /** Делит строку на колонки по большим разрывам и считает их габариты. */
+    private static List<TextSegment> segments(List<TextFragment> line, int orientation) {
+        List<TextSegment> segments = new ArrayList<>();
+        List<TextFragment> current = new ArrayList<>();
+        for (TextFragment chunk : line) {
+            if (!current.isEmpty()
+                    && isSegmentBreak(current.get(current.size() - 1), chunk, orientation)) {
+                addSegment(segments, current, orientation);
+                current = new ArrayList<>();
+            }
+            current.add(chunk);
+        }
+        if (!current.isEmpty()) {
+            addSegment(segments, current, orientation);
+        }
+        return segments;
+    }
+
+    private static boolean isSegmentBreak(TextFragment previous, TextFragment current,
+                                          int orientation) {
+        float thickness = Math.max(1f,
+                Math.max(thickness(previous, orientation), thickness(current, orientation)));
+        return gap(previous, current, orientation) > thickness * SEGMENT_GAP_FACTOR;
+    }
+
+    private static void addSegment(List<TextSegment> segments, List<TextFragment> chunks,
+                                   int orientation) {
+        String text = join(chunks, orientation);
+        if (text == null) {
+            return;
+        }
+        float[] bounds = bounds(chunks);
+        segments.add(new TextSegment(text, bounds[0], bounds[1], bounds[2], bounds[3]));
     }
 }

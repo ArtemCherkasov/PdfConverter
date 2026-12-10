@@ -1,8 +1,11 @@
 package converter.application.service;
 
 import converter.domain.table.TableGraph;
+import converter.domain.text.TextAlignment;
 import converter.domain.text.TextBlock;
 import converter.domain.text.TextFragment;
+import converter.domain.text.TextLine;
+import converter.domain.text.TextSegment;
 import converter.domain.text.TextStyle;
 import org.junit.jupiter.api.Test;
 
@@ -47,6 +50,37 @@ class DefaultTextBlockBuilderTest {
         assertEquals(1, blocks.size());
         assertEquals(90, blocks.get(0).getTextOrientation());
         assertTrue(blocks.get(0).getText().contains("vertical"));
+    }
+
+    @Test
+    void marksSegmentsWithSharedRightEdgeAsRightAligned() {
+        List<TextBlock> blocks = builder.build(0, List.of(
+                chunk("Label", 10, 10, 40, 18, 0),
+                chunk("10", 100, 10, 140, 18, 0),
+                chunk("Longer", 10, 22, 60, 30, 0),
+                chunk("20", 100, 22, 140, 30, 0)), List.of());
+
+        assertEquals(1, blocks.size());
+        List<TextLine> lines = blocks.get(0).getLines();
+        assertEquals(2, lines.size());
+
+        List<TextSegment> first = lines.get(0).segments();
+        assertEquals(2, first.size());
+        assertEquals(TextAlignment.LEFT, first.get(0).alignment());
+        assertEquals(TextAlignment.RIGHT, first.get(1).alignment());
+        assertEquals("10", first.get(1).text());
+
+        assertEquals(TextAlignment.RIGHT, lines.get(1).segments().get(1).alignment());
+    }
+
+    @Test
+    void keepsSingleSegmentLeftAligned() {
+        List<TextBlock> blocks = builder.build(0, List.of(
+                chunk("Title", 200, 10, 260, 18, 0)), List.of());
+
+        List<TextSegment> segments = blocks.get(0).getLines().get(0).segments();
+        assertEquals(1, segments.size());
+        assertEquals(TextAlignment.LEFT, segments.get(0).alignment());
     }
 
     @Test

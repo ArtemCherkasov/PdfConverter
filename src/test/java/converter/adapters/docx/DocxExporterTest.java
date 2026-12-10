@@ -5,9 +5,11 @@ import converter.domain.geometry.PageGeometry;
 import converter.domain.image.PageImage;
 import converter.domain.page.DocumentContent;
 import converter.domain.table.TableGraph;
+import converter.domain.text.TextAlignment;
 import converter.domain.text.TextBlock;
 import converter.domain.text.TextFragment;
 import converter.domain.text.TextLine;
+import converter.domain.text.TextSegment;
 import converter.domain.text.TextStyle;
 import org.apache.poi.util.Units;
 import org.apache.poi.xwpf.usermodel.ParagraphAlignment;
@@ -126,6 +128,30 @@ class DocxExporterTest {
         // последняя секция — ландшафтная, как третья страница PDF
         assertEquals(STPageOrientation.LANDSCAPE,
                 document.getDocument().getBody().getSectPr().getPgSz().getOrient());
+    }
+
+    @Test
+    void writesRightAlignedSegmentAgainstColumnEdge() throws IOException {
+        TextStyle style = TextStyle.DEFAULT;
+        TextLine line = new TextLine("Label 10", style, 0, 10, 20, 140, 30, List.of(
+                new TextSegment("Label", 10, 20, 40, 30, TextAlignment.LEFT),
+                new TextSegment("10", 100, 20, 140, 30, TextAlignment.RIGHT)));
+        TextBlock block = new TextBlock(0, 10, 20, 140, 30, 0, List.of(line), style);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(
+                List.of(new PageGeometry(595, 842)), List.of(), List.of(block), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        XWPFParagraph amount = paragraph(document, "10");
+        assertEquals(ParagraphAlignment.RIGHT, amount.getAlignment());
+        CTFramePr frame = amount.getCTP().getPPr().getFramePr();
+        assertEquals(840, twips(frame.getW()));   // (40 pt + 2 pt) * 20
+        assertEquals(1960, twips(frame.getX()));  // 140 pt * 20 - 840
+
+        XWPFParagraph label = paragraph(document, "Label");
+        assertEquals(ParagraphAlignment.LEFT, label.getAlignment());
+        assertEquals(200, twips(label.getCTP().getPPr().getFramePr().getX()));
     }
 
     @Test
@@ -277,6 +303,13 @@ class DocxExporterTest {
     private static DocumentContent document(List<PageGeometry> layouts, List<TableGraph> tables,
                                             List<TextBlock> blocks, List<PageImage> images) {
         return DocumentContent.fromFlat(Path.of("test.pdf"), layouts, tables, blocks, images);
+    }
+
+    private static XWPFParagraph paragraph(XWPFDocument document, String text) {
+        return document.getParagraphs().stream()
+                .filter(item -> text.equals(item.getText()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Нет абзаца " + text));
     }
 
     private static boolean hasSectionBreak(XWPFParagraph paragraph) {
