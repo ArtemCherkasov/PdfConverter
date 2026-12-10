@@ -8,6 +8,7 @@ import org.apache.pdfbox.contentstream.operator.state.Save;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSNumber;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.graphics.color.PDColor;
 import org.apache.pdfbox.util.Matrix;
 
 import java.awt.geom.Point2D;
@@ -42,14 +43,15 @@ public final class LineSegmentExtractor {
         private float currentY;
         private boolean hasCurrentPoint;
 
-        private final List<float[]> rawVerticals = new ArrayList<>();
-        private final List<float[]> rawHorizontals = new ArrayList<>();
+        private final List<StrokeSegment> rawVerticals = new ArrayList<>();
+        private final List<StrokeSegment> rawHorizontals = new ArrayList<>();
 
         SegmentEngine(float pageHeight) {
             this.pageHeight = pageHeight;
             addOperator(new Concatenate(this));
             addOperator(new Save(this));
             addOperator(new Restore(this));
+            ColorOperators.register(this);
         }
 
         @Override
@@ -124,12 +126,27 @@ public final class LineSegmentExtractor {
         private void addSegment(float x0, float y0, float x1, float y1) {
             float dx = Math.abs(x1 - x0);
             float dy = Math.abs(y1 - y0);
+            float strokeWidth = getGraphicsState().getLineWidth();
+            int rgb = strokeColor(getGraphicsState().getStrokingColor());
             if (dx <= AXIS_TOLERANCE && dy > AXIS_TOLERANCE) {
                 float x = (x0 + x1) / 2.0f;
-                rawVerticals.add(new float[]{x, Math.min(y0, y1), Math.max(y0, y1)});
+                rawVerticals.add(new StrokeSegment(x, Math.min(y0, y1), Math.max(y0, y1),
+                        strokeWidth, rgb));
             } else if (dy <= AXIS_TOLERANCE && dx > AXIS_TOLERANCE) {
                 float y = (y0 + y1) / 2.0f;
-                rawHorizontals.add(new float[]{y, Math.min(x0, x1), Math.max(x0, x1)});
+                rawHorizontals.add(new StrokeSegment(y, Math.min(x0, x1), Math.max(x0, x1),
+                        strokeWidth, rgb));
+            }
+        }
+
+        private static int strokeColor(PDColor color) {
+            if (color == null) {
+                return 0xFF000000;
+            }
+            try {
+                return color.toRGB();
+            } catch (IOException exception) {
+                return 0xFF000000;
             }
         }
 
@@ -149,26 +166,30 @@ public final class LineSegmentExtractor {
         }
 
         /** Склеивает сегменты с близкой координатой, если они перекрываются по длине. */
-        private static List<float[]> mergeSegments(List<float[]> raw) {
-            raw.sort((a, b) -> Float.compare(a[0], b[0]));
-            List<float[]> merged = new ArrayList<>();
-            for (float[] segment : raw) {
-                boolean absorbed = false;
-                for (float[] existing : merged) {
-                    if (Math.abs(existing[0] - segment[0]) <= MERGE_TOLERANCE) {
-                        float maxStart = Math.max(existing[1], segment[1]);
-                        float minEnd = Math.min(existing[2], segment[2]);
+        private static List<StrokeSegment> mergeSegments(List<StrokeSegment> raw) {
+            raw.sort((a, b) -> Float.compare(a.fixed(), b.fixed()));
+            List<StrokeSegment> merged = new ArrayList<>();
+            for (StrokeSegment segment : raw) {
+                StrokeSegment absorbed = null;
+                for (StrokeSegment existing : merged) {
+                    if (Math.abs(existing.fixed() - segment.fixed()) <= MERGE_TOLERANCE) {
+                        float maxStart = Math.max(existing.start(), segment.start());
+                        float minEnd = Math.min(existing.end(), segment.end());
                         if (maxStart <= minEnd + MERGE_TOLERANCE) {
-                            existing[0] = (existing[0] + segment[0]) / 2.0f;
-                            existing[1] = Math.min(existing[1], segment[1]);
-                            existing[2] = Math.max(existing[2], segment[2]);
-                            absorbed = true;
+                            absorbed = existing;
                             break;
                         }
                     }
                 }
-                if (!absorbed) {
-                    merged.add(new float[]{segment[0], segment[1], segment[2]});
+                if (absorbed != null) {
+                    StrokeSegment result = new StrokeSegment(
+                            (absorbed.fixed() + segment.fixed()) / 2.0f,
+                            Math.min(absorbed.start(), segment.start()),
+                            Math.max(absorbed.end(), segment.end()),
+                            absorbed.strokeWidth(), absorbed.rgb());
+                    merged.set(merged.indexOf(absorbed), result);
+                } else {
+                    merged.add(segment);
                 }
             }
             return merged;

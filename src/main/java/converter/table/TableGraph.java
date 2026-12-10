@@ -26,6 +26,11 @@ public final class TableGraph {
 
     private final List<Edge> edges = new ArrayList<>();
     private final List<Edge> fullEdges = new ArrayList<>();
+    private int pageIndex = -1;
+    private static final float EDGE_TOLERANCE = 0.5f;
+    /** Допустимый разрыв в покрытии стороны линиями, в пунктах. */
+    private static final float COVER_TOLERANCE = 0.5f;
+
     private List<Rectangle> rectangles = new ArrayList<>();
     private List<Rectangle> mergeRectangles = new ArrayList<>();
     private Set<Cell> absorbedCells = new HashSet<>();
@@ -33,6 +38,21 @@ public final class TableGraph {
     /** Добавить ребро по координатам концов. Длина вычисляется автоматически. */
     public void addEdge(float x1, float y1, float x2, float y2) {
         edges.add(new Edge(x1, y1, x2, y2));
+    }
+
+    /** Добавить ребро вместе со стилем обводки (толщина и цвет). */
+    public void addEdge(float x1, float y1, float x2, float y2, float strokeWidth, int rgb) {
+        edges.add(new Edge(x1, y1, x2, y2, strokeWidth, rgb));
+    }
+
+    /** Номер страницы PDF (с нуля), на которой найдена таблица. */
+    public int getPageIndex() {
+        return pageIndex;
+    }
+
+    /** Задать номер страницы (0 — первая). */
+    public void setPageIndex(int pageIndex) {
+        this.pageIndex = pageIndex;
     }
 
     /** Неизменяемый список рёбер таблицы. */
@@ -68,17 +88,18 @@ public final class TableGraph {
             float nx2 = xMap.getOrDefault(edge.getX2(), edge.getX2());
             float ny1 = yMap.getOrDefault(edge.getY1(), edge.getY1());
             float ny2 = yMap.getOrDefault(edge.getY2(), edge.getY2());
-            edges.add(new Edge(nx1, ny1, nx2, ny2));
+            edges.add(new Edge(nx1, ny1, nx2, ny2, edge.getStrokeWidth(), edge.getColorRgb()));
         }
     }
 
-    /** Полный цикл постобработки графа: сетка → индексы → ячейки → объединения. */
+    /** Полный цикл постобработки графа: сетка → индексы → ячейки → объединения → рамки. */
     public void prepare() {
         buildFullTable();
         assignIndices();
         buildRectangles();
         computeMerges();
         buildMergeRectangles();
+        computeBorders();
     }
 
     /**
@@ -125,6 +146,107 @@ public final class TableGraph {
     /** Определяет объединённые ячейки по отсутствию разделителей в реальных рёбрах. */
     public void computeMerges() {
         absorbedCells = MergeDetector.detect(rectangles, GridLines.of(fullEdges), Separators.of(edges));
+    }
+
+    /**
+     * Постобработка ячеек: проставляет стиль и видимость рамок. Сторона считается
+     * видимой, только если вдоль неё в исходнике есть реальная линия; внутренние
+     * стороны, достроенные при объединении, и белые линии получают невидимую рамку.
+     */
+    public void computeBorders() {
+        for (Rectangle rectangle : rectangles) {
+            rectangle.setBorders(bordersOf(rectangle));
+        }
+        for (Rectangle rectangle : mergeRectangles) {
+            rectangle.setBorders(bordersOf(rectangle));
+        }
+    }
+
+    private CellBorders bordersOf(Rectangle rectangle) {
+        float left = Float.MAX_VALUE;
+        float top = Float.MAX_VALUE;
+        float right = -Float.MAX_VALUE;
+        float bottom = -Float.MAX_VALUE;
+        for (float[] point : rectangle.getPoints()) {
+            left = Math.min(left, point[0]);
+            top = Math.min(top, point[1]);
+            right = Math.max(right, point[0]);
+            bottom = Math.max(bottom, point[1]);
+        }
+        return bordersFor(left, top, right, bottom);
+    }
+
+    /**
+     * Рамки для произвольного прямоугольника сетки: используется и для ячеек,
+     * и для пустых участков, где в PDF нет полной ячейки, но линии есть.
+     */
+    public CellBorders bordersFor(float left, float top, float right, float bottom) {
+        return new CellBorders(
+                horizontalSide(top, left, right),
+                verticalSide(right, top, bottom),
+                horizontalSide(bottom, left, right),
+                verticalSide(left, top, bottom));
+    }
+
+    private BorderSide horizontalSide(float y, float from, float to) {
+        return side(true, y, from, to);
+    }
+
+    private BorderSide verticalSide(float x, float from, float to) {
+        return side(false, x, from, to);
+    }
+
+    /**
+     * Сторона видима, только если реальные линии покрывают её целиком: если
+     * линия есть лишь на части стороны (например, у широкой объединённой ячейки
+     * над числовыми колонками), в DOCX рисуем её невидимой.
+     */
+    private BorderSide side(boolean horizontal, float fixed, float from, float to) {
+        List<float[]> intervals = new ArrayList<>();
+        BorderSide style = BorderSide.NONE;
+        float bestLength = -1;
+        for (Edge edge : edges) {
+            boolean isHorizontal = Math.abs(edge.getY1() - edge.getY2()) <= EDGE_TOLERANCE;
+            if (isHorizontal != horizontal || edge.isInvisible()) {
+                continue;
+            }
+            float edgeFixed = horizontal ? edge.getY1() : edge.getX1();
+            if (Math.abs(edgeFixed - fixed) > EDGE_TOLERANCE) {
+                continue;
+            }
+            float edgeFrom = horizontal
+                    ? Math.min(edge.getX1(), edge.getX2())
+                    : Math.min(edge.getY1(), edge.getY2());
+            float edgeTo = horizontal
+                    ? Math.max(edge.getX1(), edge.getX2())
+                    : Math.max(edge.getY1(), edge.getY2());
+            float start = Math.max(edgeFrom, from);
+            float end = Math.min(edgeTo, to);
+            if (end - start <= EDGE_TOLERANCE) {
+                continue;
+            }
+            intervals.add(new float[]{start, end});
+            if (end - start > bestLength) {
+                bestLength = end - start;
+                style = BorderSide.of(edge.getStrokeWidth(), edge.getColorHex());
+            }
+        }
+        if (intervals.isEmpty()) {
+            return BorderSide.NONE;
+        }
+
+        intervals.sort((a, b) -> Float.compare(a[0], b[0]));
+        float covered = from;
+        for (float[] interval : intervals) {
+            if (interval[0] > covered + COVER_TOLERANCE) {
+                return BorderSide.NONE;
+            }
+            covered = Math.max(covered, interval[1]);
+            if (covered >= to - COVER_TOLERANCE) {
+                return style;
+            }
+        }
+        return BorderSide.NONE;
     }
 
     /** Строит итоговые прямоугольники: объединённые растянуты, поглощённые убраны. */

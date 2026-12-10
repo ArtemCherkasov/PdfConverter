@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TableGraphTest {
@@ -101,6 +102,68 @@ class TableGraphTest {
         assertEquals(1f, edge.getX1(), 0.001f);
         assertEquals(30f, edge.getX2(), 0.001f);
         assertEquals(4f, edge.getY2(), 0.001f);
+    }
+
+    @Test
+    void marksSidesWithoutRealLinesInvisible() {
+        TableGraph graph = new TableGraph();
+        graph.addEdge(0, 0, 20, 0);
+        graph.addEdge(0, 10, 20, 10);
+        graph.addEdge(0, 20, 10, 20); // нижняя линия только под левой колонкой
+        graph.addEdge(0, 0, 0, 20);
+        graph.addEdge(10, 0, 10, 20);
+        graph.addEdge(20, 0, 20, 20);
+
+        graph.prepare();
+
+        Rectangle right = cell(graph.getMergeRectangles(), 1, 1);
+        assertTrue(right.getBorders().top().visible());
+        assertFalse(right.getBorders().bottom().visible());
+        assertTrue(right.getBorders().left().visible());
+    }
+
+    @Test
+    void marksWhiteLinesInvisible() {
+        TableGraph graph = new TableGraph();
+        graph.addEdge(0, 0, 10, 0, 1f, 0xFFFFFFFF);
+        graph.addEdge(0, 10, 10, 10, 1f, 0xFFFFFFFF);
+        graph.addEdge(0, 0, 0, 10, 1f, 0xFFFFFFFF);
+        graph.addEdge(10, 0, 10, 10, 1f, 0xFFFFFFFF);
+
+        graph.prepare();
+
+        Rectangle single = graph.getMergeRectangles().get(0);
+        assertFalse(single.getBorders().top().visible());
+        assertFalse(single.getBorders().bottom().visible());
+    }
+
+    @Test
+    void computesBordersForArbitraryGridBox() {
+        TableGraph graph = GridFixtures.twoByTwo();
+        graph.prepare();
+
+        CellBorders inside = graph.bordersFor(0, 0, 10, 10);
+        assertTrue(inside.top().visible());
+        assertTrue(inside.left().visible());
+
+        CellBorders outside = graph.bordersFor(0, 30, 10, 40);
+        assertFalse(outside.top().visible());
+        assertFalse(outside.left().visible());
+    }
+
+    @Test
+    void marksPartiallyDrawnSideInvisible() {
+        TableGraph graph = new TableGraph();
+        graph.addEdge(0, 0, 10, 0); // верхняя линия только над левой колонкой
+        graph.addEdge(0, 10, 20, 10);
+        graph.addEdge(0, 0, 0, 10);
+        graph.addEdge(10, 0, 10, 10);
+        graph.addEdge(20, 0, 20, 10);
+
+        graph.prepare();
+
+        assertFalse(graph.bordersFor(0, 0, 20, 10).top().visible());
+        assertTrue(graph.bordersFor(0, 0, 10, 10).top().visible());
     }
 
     private static Rectangle cell(List<Rectangle> cells, int row, int col) {

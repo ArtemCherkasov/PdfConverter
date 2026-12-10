@@ -4,12 +4,15 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import converter.pdf.LineSegmentExtractor;
 import converter.pdf.PageSegments;
+import converter.pdf.StrokeSegment;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -35,15 +38,15 @@ public final class TableCounter {
     public List<TableGraph> findTables(PDDocument pdf) throws IOException {
         List<TableGraph> tables = new ArrayList<>();
         for (int page = 0; page < pdf.getNumberOfPages(); page++) {
-            tables.addAll(findTablesOnPage(pdf.getPage(page)));
+            tables.addAll(findTablesOnPage(pdf.getPage(page), page));
         }
         return tables;
     }
 
-    private List<TableGraph> findTablesOnPage(PDPage page) throws IOException {
+    private List<TableGraph> findTablesOnPage(PDPage page, int pageIndex) throws IOException {
         PageSegments segments = extractor.extractSegments(page);
-        List<float[]> verticals = segments.verticals();
-        List<float[]> horizontals = segments.horizontals();
+        List<StrokeSegment> verticals = segments.verticals();
+        List<StrokeSegment> horizontals = segments.horizontals();
         if (verticals.isEmpty() || horizontals.isEmpty()) {
             return List.of();
         }
@@ -54,18 +57,19 @@ public final class TableCounter {
         }
 
         List<int[]> edgePairs = new ArrayList<>();
-        for (float[] vertical : verticals) {
-            addEdgesAlongLine(edgePairs, vertices, vertical, true);
+        Map<Long, StrokeSegment> styles = new HashMap<>();
+        for (StrokeSegment vertical : verticals) {
+            addEdgesAlongLine(edgePairs, styles, vertices, vertical, true);
         }
-        for (float[] horizontal : horizontals) {
-            addEdgesAlongLine(edgePairs, vertices, horizontal, false);
+        for (StrokeSegment horizontal : horizontals) {
+            addEdgesAlongLine(edgePairs, styles, vertices, horizontal, false);
         }
         edgePairs = deduplicateEdgePairs(edgePairs);
 
         List<List<Integer>> adjacency = buildAdjacency(vertices.size(), edgePairs);
         List<int[]> components = findComponents(vertices.size(), adjacency);
 
-        return buildGraphs(components, edgePairs, vertices);
+        return buildGraphs(components, edgePairs, styles, vertices, pageIndex);
     }
 
     private static List<List<Integer>> buildAdjacency(int vertexCount, List<int[]> edgePairs) {
@@ -115,7 +119,8 @@ public final class TableCounter {
     }
 
     private static List<TableGraph> buildGraphs(List<int[]> components, List<int[]> edgePairs,
-                                                List<float[]> vertices) {
+                                                Map<Long, StrokeSegment> styles,
+                                                List<float[]> vertices, int pageIndex) {
         int[] componentOfVertex = new int[vertices.size()];
         Arrays.fill(componentOfVertex, -1);
         for (int componentIndex = 0; componentIndex < components.size(); componentIndex++) {
@@ -130,12 +135,19 @@ public final class TableCounter {
                 continue;
             }
             TableGraph graph = new TableGraph();
+            graph.setPageIndex(pageIndex);
             for (int[] pair : edgePairs) {
                 if (componentOfVertex[pair[0]] == componentIndex
                         && componentOfVertex[pair[1]] == componentIndex) {
                     float[] first = vertices.get(pair[0]);
                     float[] second = vertices.get(pair[1]);
-                    graph.addEdge(first[0], first[1], second[0], second[1]);
+                    StrokeSegment style = styles.get(pairKey(pair[0], pair[1]));
+                    if (style == null) {
+                        graph.addEdge(first[0], first[1], second[0], second[1]);
+                    } else {
+                        graph.addEdge(first[0], first[1], second[0], second[1],
+                                style.strokeWidth(), style.rgb());
+                    }
                 }
             }
             tables.add(graph);
@@ -146,14 +158,15 @@ public final class TableCounter {
     /**
      * Находит вершины линии и соединяет соседние пары рёбрами.
      *
-     * @param line     сегмент: вертикаль — {x, yMin, yMax}, горизонталь — {y, xMin, xMax}
+     * @param line     сегмент вместе со стилем обводки
      * @param vertical true для вертикальной линии
      */
-    private static void addEdgesAlongLine(List<int[]> edgePairs, List<float[]> vertices,
-                                          float[] line, boolean vertical) {
-        float fixed = line[0];
-        float low = line[1];
-        float high = line[2];
+    private static void addEdgesAlongLine(List<int[]> edgePairs, Map<Long, StrokeSegment> styles,
+                                          List<float[]> vertices, StrokeSegment line,
+                                          boolean vertical) {
+        float fixed = line.fixed();
+        float low = line.start();
+        float high = line.end();
 
         List<Integer> onLine = new ArrayList<>();
         for (int i = 0; i < vertices.size(); i++) {
@@ -177,8 +190,18 @@ public final class TableCounter {
                     : Float.compare(first[0], second[0]);
         });
         for (int i = 0; i < onLine.size() - 1; i++) {
-            edgePairs.add(new int[]{onLine.get(i), onLine.get(i + 1)});
+            int first = onLine.get(i);
+            int second = onLine.get(i + 1);
+            edgePairs.add(new int[]{first, second});
+            styles.putIfAbsent(pairKey(first, second), line);
         }
+    }
+
+    /** Ключ неупорядоченной пары вершин. */
+    private static long pairKey(int first, int second) {
+        int low = Math.min(first, second);
+        int high = Math.max(first, second);
+        return ((long) low << 32) | (high & 0xFFFFFFFFL);
     }
 
     /** Дедупликация рёбер по неупорядоченной паре индексов вершин. */
@@ -200,15 +223,16 @@ public final class TableCounter {
     }
 
     /** Уникальные вершины: пересечения вертикалей и горизонталей с кластеризацией. */
-    private static List<float[]> findUniqueVertices(List<float[]> verticals, List<float[]> horizontals) {
+    private static List<float[]> findUniqueVertices(List<StrokeSegment> verticals,
+                                                    List<StrokeSegment> horizontals) {
         List<float[]> unique = new ArrayList<>();
-        for (float[] vertical : verticals) {
-            for (float[] horizontal : horizontals) {
-                if (vertical[0] >= horizontal[1] - VERTEX_TOLERANCE
-                        && vertical[0] <= horizontal[2] + VERTEX_TOLERANCE
-                        && horizontal[0] >= vertical[1] - VERTEX_TOLERANCE
-                        && horizontal[0] <= vertical[2] + VERTEX_TOLERANCE) {
-                    addUnique(unique, vertical[0], horizontal[0]);
+        for (StrokeSegment vertical : verticals) {
+            for (StrokeSegment horizontal : horizontals) {
+                if (vertical.fixed() >= horizontal.start() - VERTEX_TOLERANCE
+                        && vertical.fixed() <= horizontal.end() + VERTEX_TOLERANCE
+                        && horizontal.fixed() >= vertical.start() - VERTEX_TOLERANCE
+                        && horizontal.fixed() <= vertical.end() + VERTEX_TOLERANCE) {
+                    addUnique(unique, vertical.fixed(), horizontal.fixed());
                 }
             }
         }
