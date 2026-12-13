@@ -20,12 +20,12 @@ class TextFragmentTest {
     }
 
     @Test
-    void belongsToUsesOnlyTopLeftPoint() {
+    void belongsToUsesFragmentCenter() {
         TextFragment fragment = new TextFragment("x", 0, 5, 5, 100, 100);
 
-        assertTrue(fragment.belongsTo(0, 0, 10, 10));
-        assertFalse(fragment.belongsTo(6, 6, 10, 10));
-        assertTrue(fragment.belongsTo(new Box(0, 0, 10, 10)));
+        assertFalse(fragment.belongsTo(0, 0, 10, 10));
+        assertTrue(fragment.belongsTo(0, 0, 60, 60));
+        assertTrue(fragment.belongsTo(new Box(0, 0, 60, 60)));
         assertFalse(fragment.belongsTo(new Box(0, 0, 4, 4)));
     }
 }

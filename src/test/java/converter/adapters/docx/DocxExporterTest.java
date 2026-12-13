@@ -243,6 +243,18 @@ class DocxExporterTest {
     }
 
     @Test
+    void disablesCellTextWrapping() throws IOException {
+        XWPFDocument document = export(graph(true));
+
+        for (XWPFTableRow row : document.getTables().get(0).getRows()) {
+            for (XWPFTableCell cell : row.getTableCells()) {
+                assertTrue(cell.getCTTc().getTcPr().isSetNoWrap(),
+                        "В ячейке должен быть запрет переноса: строки уже разбиты по PDF");
+            }
+        }
+    }
+
+    @Test
     void writesZeroCellMarginsToKeepColumnGrid() throws IOException {
         XWPFDocument document = export(graph(true));
 
@@ -257,14 +269,14 @@ class DocxExporterTest {
     @Test
     void indentsLeftAlignedCellTextByPdfInset() throws IOException {
         TableGraph graph = graph(true);
-        new DefaultTextBinder().bind(graph, List.of(chunk("Hello", 0, 0, 3, 3)));
+        new DefaultTextBinder().bind(graph, List.of(chunk("Hello", 1, 0, 4, 3)));
 
         XWPFDocument document = export(graph);
 
         XWPFParagraph paragraph = document.getTables().get(0).getRow(0).getCell(0)
                 .getParagraphs().get(0);
         assertEquals(ParagraphAlignment.LEFT, paragraph.getAlignment());
-        assertEquals(72, paragraph.getIndentationLeft());
+        assertEquals(20, paragraph.getIndentationLeft());
     }
 
     @Test

@@ -75,6 +75,13 @@ final class DocxTableRenderer {
         // Минимальная высота абзаца не даёт пустой ячейке задавать высоту строки.
         for (XWPFTableRow row : table.getRows()) {
             for (XWPFTableCell cell : row.getTableCells()) {
+                CTTcPr cellProperties = cell.getCTTc().isSetTcPr()
+                        ? cell.getCTTc().getTcPr()
+                        : cell.getCTTc().addNewTcPr();
+                // Строки уже разбиты как в PDF: Word не должен переносить их заново.
+                if (!cellProperties.isSetNoWrap()) {
+                    cellProperties.addNewNoWrap();
+                }
                 XWPFParagraph paragraph = cell.getParagraphs().isEmpty()
                         ? cell.addParagraph()
                         : cell.getParagraphs().get(0);

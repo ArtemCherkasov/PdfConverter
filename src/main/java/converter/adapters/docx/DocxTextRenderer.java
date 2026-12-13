@@ -154,22 +154,65 @@ final class DocxTextRenderer {
             spacing.setLine(BigInteger.valueOf(spacingUnits));
             spacing.setLineRule(STLineSpacingRule.AUTO);
             paragraph.setAlignment(alignment);
-            // Отступ текста из PDF (3.6 pt) задаём абзацем, а не полями ячейки:
-            // поля уменьшают полезную ширину узких колонок и Word их расширяет.
+            TextLine line = block.textLineAt(i);
+            if (line != null && line.segments().size() > 1
+                    && block.getTextOrientation() == 0) {
+                paragraph.setAlignment(ParagraphAlignment.LEFT);
+                applyIndents(paragraph, block, line);
+                addSegmentedText(paragraph, line, style, block.bounds().left());
+            } else {
+                applyIndents(paragraph, block, line);
+                addText(paragraph, lines.get(i), style, block.textWidthAt(i));
+            }
+        }
+    }
+
+    /**
+     * Отступы абзаца под положение строки в PDF (как в эталоне). Для узких
+     * колонок допускаем отрицательный правый отступ, иначе Word не влезет
+     * в ширину и перенесёт часть строки.
+     */
+    private static void applyIndents(XWPFParagraph paragraph, TableCell block, TextLine line) {
+        if (line == null) {
             if (block.getTextAlignment() == TextAlignment.LEFT) {
                 paragraph.setIndentationLeft(DocxUnits.CELL_TEXT_INSET_TWIPS);
             } else if (block.getTextAlignment() == TextAlignment.RIGHT) {
                 paragraph.setIndentationRight(DocxUnits.CELL_TEXT_INSET_TWIPS);
             }
-            TextLine line = block.textLineAt(i);
-            if (line != null && line.segments().size() > 1
-                    && block.getTextOrientation() == 0) {
-                paragraph.setAlignment(ParagraphAlignment.LEFT);
-                addSegmentedText(paragraph, line, style, block.bounds().left());
-            } else {
-                addText(paragraph, lines.get(i), style, block.textWidthAt(i));
-            }
+            return;
         }
+        boolean vertical = block.getTextOrientation() == 90 || block.getTextOrientation() == 270;
+        float cellStart = vertical ? block.bounds().top() : block.bounds().left();
+        float cellEnd = vertical ? block.bounds().bottom() : block.bounds().right();
+        float textStart = vertical ? line.top() : line.left();
+        float textEnd = vertical ? line.bottom() : line.right();
+        float cellSize = cellEnd - cellStart;
+        float target = textEnd - textStart;
+        if (block.getTextAlignment() == TextAlignment.CENTER) {
+            int half = DocxUnits.CELL_OVERFLOW_SLACK_TWIPS / 2;
+            paragraph.setIndentationLeft(-half);
+            paragraph.setIndentationRight(-half);
+            return;
+        }
+        if (block.getTextAlignment() == TextAlignment.RIGHT) {
+            int rightIndent = Math.max(0, Math.round((cellEnd - textEnd) * DocxUnits.POINTS_TO_TWIPS));
+            int leftIndent = 0;
+            float available = cellSize - rightIndent / (float) DocxUnits.POINTS_TO_TWIPS;
+            if (target > available) {
+                leftIndent = Math.round((available - target) * DocxUnits.POINTS_TO_TWIPS);
+            }
+            paragraph.setIndentationLeft(leftIndent - DocxUnits.CELL_OVERFLOW_SLACK_TWIPS);
+            paragraph.setIndentationRight(rightIndent);
+            return;
+        }
+        int leftIndent = Math.max(0, Math.round((textStart - cellStart) * DocxUnits.POINTS_TO_TWIPS));
+        int rightIndent = 0;
+        float available = cellSize - leftIndent / (float) DocxUnits.POINTS_TO_TWIPS;
+        if (target > available) {
+            rightIndent = Math.round((available - target) * DocxUnits.POINTS_TO_TWIPS);
+        }
+        paragraph.setIndentationLeft(leftIndent);
+        paragraph.setIndentationRight(rightIndent - DocxUnits.CELL_OVERFLOW_SLACK_TWIPS);
     }
 
     /**

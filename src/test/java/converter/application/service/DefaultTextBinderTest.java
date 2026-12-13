@@ -58,15 +58,15 @@ class DefaultTextBinderTest {
     }
 
     @Test
-    void usesOnlyTopLeftPointForOwnership() {
+    void usesFragmentCenterForOwnership() {
         TableGraph graph = TableFixtures.twoByTwo();
         graph.prepare();
 
-        // Центр фрагмента вне ячейки, но левая верхняя точка — внутри.
+        // Левый верхний угол в ячейке 0/0, но центр (14,14) — в ячейке 1/1.
         binder.bind(graph, List.of(chunk("A", 3, 3, 25, 25)));
 
-        assertEquals(List.of("A"), cell(graph.getMergeRectangles(), 0, 0).getText());
-        assertTrue(cell(graph.getMergeRectangles(), 1, 1).getText().isEmpty());
+        assertTrue(cell(graph.getMergeRectangles(), 0, 0).getText().isEmpty());
+        assertEquals(List.of("A"), cell(graph.getMergeRectangles(), 1, 1).getText());
     }
 
     @Test

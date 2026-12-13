@@ -42,12 +42,15 @@ public record TextFragment(String text, int orientation, Box bounds, TextStyle s
     }
 
     /**
-     * Принадлежит ли фрагмент прямоугольнику с заданными границами: проверяется
-     * только левая верхняя точка текстового поля — этого достаточно.
+     * Принадлежит ли фрагмент прямоугольнику. Используется центр габарита:
+     * у повёрнутого текста левый верхний угол может чуть заходить в соседнюю
+     * ячейку, хотя сам текст относится к вертикальной колонке.
      */
     public boolean belongsTo(float minX, float minY, float maxX, float maxY) {
-        return bounds.left() >= minX && bounds.left() <= maxX
-                && bounds.top() >= minY && bounds.top() <= maxY;
+        float centerX = (bounds.left() + bounds.right()) / 2f;
+        float centerY = (bounds.top() + bounds.bottom()) / 2f;
+        return centerX >= minX && centerX <= maxX
+                && centerY >= minY && centerY <= maxY;
     }
 
     /** Принадлежит ли фрагмент прямоугольнику. */

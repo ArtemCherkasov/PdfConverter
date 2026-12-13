@@ -53,7 +53,7 @@ public final class DefaultTextBinder implements TextBinder {
                 lines,
                 orientation,
                 style,
-                horizontalAlignment(cellBounds, lines, style.fontSize()),
+                horizontalAlignment(cellBounds, lines, style.fontSize(), orientation),
                 verticalAlignment(cellBounds, text, style.fontSize())));
     }
 
@@ -93,9 +93,18 @@ public final class DefaultTextBinder implements TextBinder {
      * большинство строк начинается (или заканчивается) в одной точке.
      */
     private static TextAlignment horizontalAlignment(Box cell, List<TextLine> lines,
-                                                     float fontSize) {
+                                                     float fontSize, int orientation) {
+        boolean vertical = orientation == 90 || orientation == 270;
         if (lines.size() <= 1) {
             TextLine line = lines.get(0);
+            float textLength = vertical ? line.bottom() - line.top()
+                    : line.right() - line.left();
+            float cellLength = vertical ? cell.height() : cell.width();
+            // Строка почти во всю ячейку: центрирование в Word может перенести
+            // последний символ. Ставим слева, как в эталоне.
+            if (cellLength > 0 && textLength >= cellLength * 0.9f) {
+                return TextAlignment.LEFT;
+            }
             float leftGap = line.left() - cell.left();
             float rightGap = cell.right() - line.right();
             float tolerance = Math.max(0.75f, fontSize * 0.15f);

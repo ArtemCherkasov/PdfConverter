@@ -23,6 +23,8 @@ public final class TextLines {
     private static final float SEGMENT_GAP_FACTOR = 2.5f;
     /** Минимальная ширина пустой вертикальной полосы, считающейся границей колонок. */
     private static final float GUTTER_MIN_WIDTH = 4f;
+    /** Меньше этого разрыва граница колонки не режет строку — это слово/пробел. */
+    private static final float MIN_COLUMN_SPLIT_GAP = 3f;
     /** Доля от максимального покрытия, ниже которой полоса считается пустой. */
     private static final float GUTTER_COVERAGE_RATIO = 0.12f;
 
@@ -276,7 +278,7 @@ public final class TextLines {
         if (gap <= 0) {
             return false;
         }
-        if (!gutters.isEmpty()) {
+        if (!gutters.isEmpty() && gap >= MIN_COLUMN_SPLIT_GAP) {
             float[] interval = gapInterval(previous, current, orientation);
             for (float[] gutter : gutters) {
                 float center = (gutter[0] + gutter[1]) / 2f;
