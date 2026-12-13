@@ -16,6 +16,7 @@ import converter.testsupport.TableFixtures;
 import org.apache.poi.util.Units;
 import org.apache.poi.xwpf.usermodel.ParagraphAlignment;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
+import org.apache.poi.xwpf.usermodel.XWPFHyperlinkRun;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFRun;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
@@ -181,6 +182,61 @@ class DocxExporterTest {
         assertEquals("Arial", run.getFontFamily());
         assertEquals(14.0, run.getFontSizeAsDouble(), 0.1);
         assertTrue(run.isBold());
+    }
+
+    @Test
+    void writesTextBlocksInReadingOrderFromModel() throws IOException {
+        // Колонки читаются последовательно, поэтому порядок модели не совпадает с Y.
+        TextStyle style = TextStyle.DEFAULT;
+        TextBlock lower = new TextBlock(0, 10, 100, 100, 120, 0,
+                List.of(new TextLine("Первая колонка", style, 0, 10, 100, 100, 120)), style);
+        TextBlock upper = new TextBlock(0, 10, 20, 100, 40, 0,
+                List.of(new TextLine("Вторая колонка", style, 0, 10, 20, 100, 40)), style);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(
+                List.of(new PageGeometry(595, 842)), List.of(), List.of(lower, upper), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        List<String> texts = document.getParagraphs().stream()
+                .map(XWPFParagraph::getText)
+                .filter(text -> !text.isEmpty())
+                .toList();
+        assertEquals(List.of("Первая колонка", "Вторая колонка"), texts);
+    }
+
+    @Test
+    void writesLinkedSegmentAsHyperlink() throws IOException {
+        TextStyle style = TextStyle.DEFAULT;
+        TextSegment segment = new TextSegment("https://www.rgs.ru/pravila", 10, 20, 120, 30,
+                TextAlignment.LEFT, "https://www.rgs.ru/pravila");
+        TextLine line = new TextLine("https://www.rgs.ru/pravila", style, 0, 10, 20, 120, 30,
+                List.of(segment));
+        TextBlock block = new TextBlock(0, 10, 20, 120, 30, 0, List.of(line), style);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(
+                List.of(new PageGeometry(595, 842)), List.of(), List.of(block), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        XWPFParagraph paragraph = paragraph(document, "https://www.rgs.ru/pravila");
+        assertEquals(1, paragraph.getCTP().sizeOfHyperlinkArray());
+        XWPFHyperlinkRun run = (XWPFHyperlinkRun) paragraph.getIRuns().get(0);
+        assertEquals("https://www.rgs.ru/pravila", run.getHyperlink(document).getURL());
+    }
+
+    @Test
+    void writesLinkedCellTextAsHyperlink() throws IOException {
+        TableGraph graph = graph(true);
+        new DefaultTextBinder().bind(graph, List.of(chunk("test@test.ru", 2, 1, 8, 3)));
+
+        XWPFDocument document = export(graph);
+
+        XWPFTableCell cell = document.getTables().get(0).getRow(0).getCell(0);
+        XWPFParagraph paragraph = cell.getParagraphs().get(0);
+        assertEquals(1, paragraph.getCTP().sizeOfHyperlinkArray());
+        XWPFHyperlinkRun run = (XWPFHyperlinkRun) paragraph.getIRuns().get(0);
+        assertEquals("mailto:test@test.ru", run.getHyperlink(document).getURL());
     }
 
     @Test

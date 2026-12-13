@@ -9,32 +9,42 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
-/** Порядок размещения объектов на странице: сверху вниз, затем слева направо. */
+/**
+ * Порядок размещения объектов на странице. Текстовые блоки пишутся в порядке
+ * чтения, который определил построитель блоков (колонки — целиком), таблицы
+ * вставляются между ними по своим координатам.
+ */
 final class DocxPageComposer {
 
     private DocxPageComposer() {
     }
 
     static List<DocxPageItem> items(PageContent page) {
-        List<DocxPageItem> items = new ArrayList<>();
+        List<DocxPageItem> tables = new ArrayList<>();
         for (TableGraph table : page.tables()) {
-            items.add(new DocxPageItem(box(table), table, null));
+            Box bounds = table.bounds();
+            float[] box = bounds == null
+                    ? new float[]{0, 0, 0, 0}
+                    : new float[]{bounds.left(), bounds.top(), bounds.right(), bounds.bottom()};
+            tables.add(new DocxPageItem(box, table, null));
         }
+        tables.sort(Comparator.comparingDouble((DocxPageItem item) -> item.box()[1])
+                .thenComparingDouble(item -> item.box()[0]));
+
+        List<DocxPageItem> items = new ArrayList<>();
+        int next = 0;
         for (TextBlock block : page.textBlocks()) {
+            while (next < tables.size() && tables.get(next).box()[1] <= block.getTop()) {
+                items.add(tables.get(next));
+                next++;
+            }
             items.add(new DocxPageItem(new float[]{block.getLeft(), block.getTop(),
                     block.getRight(), block.getBottom()}, null, block));
         }
-        items.sort(Comparator.comparingDouble((DocxPageItem item) -> item.box()[1])
-                .thenComparingDouble(item -> item.box()[0]));
-        return items;
-    }
-
-    /** Габарит таблицы по её итоговым ячейкам: {left, top, right, bottom}. */
-    private static float[] box(TableGraph graph) {
-        Box bounds = graph.bounds();
-        if (bounds == null) {
-            return new float[]{0, 0, 0, 0};
+        while (next < tables.size()) {
+            items.add(tables.get(next));
+            next++;
         }
-        return new float[]{bounds.left(), bounds.top(), bounds.right(), bounds.bottom()};
+        return items;
     }
 }

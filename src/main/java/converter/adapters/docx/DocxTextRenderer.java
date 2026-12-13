@@ -72,7 +72,8 @@ final class DocxTextRenderer {
         paragraph.setIndentationLeft(0);
         paragraph.setAlignment(DocxStyleMapper.alignment(segment.alignment()));
 
-        addText(paragraph, segment.text(), style, segment.right() - segment.left());
+        addText(paragraph, segment.text(), style, segment.right() - segment.left(),
+                segment.link());
 
         var paragraphProperties = paragraph.getCTP().isSetPPr()
                 ? paragraph.getCTP().getPPr()
@@ -155,8 +156,8 @@ final class DocxTextRenderer {
             spacing.setLineRule(STLineSpacingRule.AUTO);
             paragraph.setAlignment(alignment);
             TextLine line = block.textLineAt(i);
-            if (line != null && line.segments().size() > 1
-                    && block.getTextOrientation() == 0) {
+            if (line != null && block.getTextOrientation() == 0
+                    && (line.segments().size() > 1 || hasLink(line))) {
                 paragraph.setAlignment(ParagraphAlignment.LEFT);
                 applyIndents(paragraph, block, line);
                 addSegmentedText(paragraph, line, style, block.bounds().left());
@@ -165,6 +166,16 @@ final class DocxTextRenderer {
                 addText(paragraph, lines.get(i), style, block.textWidthAt(i));
             }
         }
+    }
+
+    /** Есть ли в строке сегмент-ссылка. */
+    private static boolean hasLink(TextLine line) {
+        for (TextSegment segment : line.segments()) {
+            if (segment.link() != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -242,18 +253,25 @@ final class DocxTextRenderer {
                 tabRun.setText("\t");
             }
             TextSegment segment = segments.get(i);
-            addText(paragraph, segment.text(), style, segment.right() - segment.left());
+            addText(paragraph, segment.text(), style, segment.right() - segment.left(),
+                    segment.link());
         }
+    }
+
+    private static void addText(XWPFParagraph paragraph, String text, TextStyle style,
+                                float targetWidth) {
+        addText(paragraph, text, style, targetWidth, null);
     }
 
     /**
      * Добавляет текст с подгонкой ширины под PDF. Word не знает исходного
      * выравнивания по ширине колонки, поэтому масштабируем текст по горизонтали
      * ({@code w:w}): правый край строки тогда совпадает с оригиналом.
+     * Текст со ссылкой оборачивается в {@code w:hyperlink}.
      */
     private static void addText(XWPFParagraph paragraph, String text, TextStyle style,
-                                float targetWidth) {
-        XWPFRun run = paragraph.createRun();
+                                float targetWidth, String link) {
+        XWPFRun run = link == null ? paragraph.createRun() : paragraph.createHyperlinkRun(link);
         DocxStyleMapper.applyStyle(run, style);
         run.setText(text);
         if (targetWidth <= 0f || text.isBlank()) {

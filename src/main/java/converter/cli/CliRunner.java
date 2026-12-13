@@ -25,7 +25,7 @@ public final class CliRunner {
     private static final Path WORK_DIR = Path.of("tmp");
 
     /** Имя входного PDF-файла в папке {@link #WORK_DIR}. */
-    private static final String FILE_NAME = "losss.pdf";
+    private static final String FILE_NAME = "from.pdf";
 
     private CliRunner() {
     }

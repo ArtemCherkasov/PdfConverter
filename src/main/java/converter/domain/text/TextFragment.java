@@ -7,22 +7,31 @@ import converter.domain.geometry.Box;
  *
  * {@code orientation} — поворот текста против часовой стрелки в градусах
  * (0 — обычный горизонтальный текст, 90 — читается снизу вверх, 180, 270).
+ *
+ * {@code link} — адрес ссылки, если фрагмент попал в аннотацию-гиперссылку PDF
+ * или в нём распознан URL/e-mail; иначе {@code null}.
  */
-public record TextFragment(String text, int orientation, Box bounds, TextStyle style) {
+public record TextFragment(String text, int orientation, Box bounds, TextStyle style,
+                           String link) {
 
     public TextFragment {
         bounds = bounds == null ? Box.ZERO : bounds;
         style = style == null ? TextStyle.DEFAULT : style;
+        link = link == null || link.isBlank() ? null : link.strip();
+    }
+
+    public TextFragment(String text, int orientation, Box bounds, TextStyle style) {
+        this(text, orientation, bounds, style, null);
     }
 
     public TextFragment(String text, int orientation,
                         float left, float top, float right, float bottom, TextStyle style) {
-        this(text, orientation, new Box(left, top, right, bottom), style);
+        this(text, orientation, new Box(left, top, right, bottom), style, null);
     }
 
     public TextFragment(String text, int orientation,
                         float left, float top, float right, float bottom) {
-        this(text, orientation, new Box(left, top, right, bottom), TextStyle.DEFAULT);
+        this(text, orientation, new Box(left, top, right, bottom), TextStyle.DEFAULT, null);
     }
 
     public float left() {
@@ -39,6 +48,11 @@ public record TextFragment(String text, int orientation, Box bounds, TextStyle s
 
     public float bottom() {
         return bounds.bottom();
+    }
+
+    /** Копия фрагмента с адресом ссылки. */
+    public TextFragment withLink(String value) {
+        return new TextFragment(text, orientation, bounds, style, value);
     }
 
     /**

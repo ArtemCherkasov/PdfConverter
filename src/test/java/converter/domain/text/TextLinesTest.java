@@ -49,4 +49,32 @@ class TextLinesTest {
         assertEquals(1, lines.size());
         assertEquals("small large", lines.get(0).text());
     }
+
+    @Test
+    void detectsUrlAndEmailAsSeparateLinkedSegments() {
+        List<TextFragment> fragments = List.of(
+                new TextFragment("См.", 0, 10, 2, 30, 10),
+                new TextFragment("https://www.rgs.ru/pravila", 0, 34, 2, 130, 10),
+                new TextFragment("и", 0, 134, 2, 140, 10),
+                new TextFragment("test@test.ru", 0, 144, 2, 200, 10));
+
+        List<TextLine> lines = TextLines.group(fragments, 0);
+
+        assertEquals(1, lines.size());
+        List<TextSegment> segments = lines.get(0).segments();
+        assertEquals(4, segments.size());
+        assertEquals("https://www.rgs.ru/pravila", segments.get(1).text());
+        assertEquals("https://www.rgs.ru/pravila", segments.get(1).link());
+        assertEquals("mailto:test@test.ru", segments.get(3).link());
+    }
+
+    @Test
+    void keepsAnnotationLinkOverDetectedOne() {
+        TextFragment fragment = new TextFragment("www.rgs.ru", 0, 10, 2, 80, 10)
+                .withLink("http://www.rgs.ru/");
+
+        List<TextLine> lines = TextLines.group(List.of(fragment), 0);
+
+        assertEquals("http://www.rgs.ru/", lines.get(0).segments().get(0).link());
+    }
 }

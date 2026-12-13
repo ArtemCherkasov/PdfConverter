@@ -107,6 +107,107 @@ class DefaultTextBlockBuilderTest {
         assertTrue(blocks.get(1).getStyle().bold());
     }
 
+    @Test
+    void readsColumnsSequentiallyWithoutGluing() {
+        List<TextFragment> fragments = new java.util.ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            float top = i * 10f;
+            fragments.add(chunk("Left" + i, 10, top, 80, top + 8, 0));
+            fragments.add(chunk("Right" + i, 100, top, 170, top + 8, 0));
+        }
+
+        List<TextBlock> blocks = builder.build(0, fragments, List.of());
+
+        assertEquals(2, blocks.size());
+        assertEquals(List.of("Left0", "Left1", "Left2", "Left3", "Left4"),
+                blocks.get(0).getText());
+        assertEquals(List.of("Right0", "Right1", "Right2", "Right3", "Right4"),
+                blocks.get(1).getText());
+    }
+
+    @Test
+    void readsShortSideBySideFragmentsAsOneFlow() {
+        // Две строки в две колонки — это ещё не колонки, а строка из двух фрагментов.
+        List<TextBlock> blocks = builder.build(0, List.of(
+                chunk("Слева", 10, 10, 80, 18, 0),
+                chunk("Справа", 100, 10, 170, 18, 0),
+                chunk("Слева2", 10, 22, 80, 30, 0),
+                chunk("Справа2", 100, 22, 170, 30, 0)), List.of());
+
+        assertEquals(1, blocks.size());
+        assertEquals(List.of("Слева Справа", "Слева2 Справа2"), blocks.get(0).getText());
+    }
+
+    @Test
+    void startsNewBlockAtNumberedHeading() {
+        List<TextBlock> blocks = builder.build(0, List.of(
+                chunk("Введение", 10, 10, 60, 18, 0),
+                chunk("3.3.2.1. Пожар", 10, 22, 80, 30, 0),
+                chunk("Тело абзаца", 10, 34, 90, 42, 0)), List.of());
+
+        assertEquals(2, blocks.size());
+        assertEquals(List.of("Введение"), blocks.get(0).getText());
+        assertEquals(List.of("3.3.2.1. Пожар", "Тело абзаца"), blocks.get(1).getText());
+    }
+
+    @Test
+    void keepsNumberedReferenceInsideParagraph() {
+        // «п. 7.5.2.2. Правил;» — ссылка на пункт, а не заголовок.
+        List<TextBlock> blocks = builder.build(0, List.of(
+                chunk("в порядке, предусмотренном п.", 10, 10, 200, 18, 0),
+                chunk("7.5.2.2. Правил;", 10, 22, 80, 30, 0)), List.of());
+
+        assertEquals(1, blocks.size());
+    }
+
+    @Test
+    void startsNewBlockAtScreamingHeadingAndLabel() {
+        List<TextBlock> blocks = builder.build(0, List.of(
+                chunk("ОБЩИЕ ПОЛОЖЕНИЯ", 10, 10, 120, 18, 0),
+                chunk("Первый абзац", 10, 22, 100, 30, 0),
+                chunk("Примечание:", 10, 34, 70, 42, 0),
+                chunk("Второй абзац", 10, 46, 100, 54, 0)), List.of());
+
+        assertEquals(2, blocks.size());
+        assertEquals(List.of("ОБЩИЕ ПОЛОЖЕНИЯ", "Первый абзац"), blocks.get(0).getText());
+        assertEquals(List.of("Примечание:", "Второй абзац"), blocks.get(1).getText());
+    }
+
+    @Test
+    void startsNewBlockWhenVerticalGapExceedsLineHeight() {
+        // Кегль 10: прежний порог 1.5 * fontSize = 15 склеил бы строки,
+        // а высота строки (8) — нет.
+        List<TextBlock> blocks = builder.build(0, List.of(
+                chunk("Первая строка", 10, 10, 100, 18, 0),
+                chunk("Вторая строка", 10, 27, 100, 35, 0)), List.of());
+
+        assertEquals(2, blocks.size());
+    }
+
+    @Test
+    void keepsNarrowSubheadingAsOwnBlock() {
+        List<TextBlock> blocks = builder.build(0, List.of(
+                chunk("Основной текст строки.", 10, 10, 210, 18, 0),
+                chunk("Подзаголовок.", 10, 22, 60, 30, 0),
+                chunk("Продолжение текста", 10, 34, 200, 42, 0)), List.of());
+
+        assertEquals(3, blocks.size());
+        assertEquals(List.of("Основной текст строки."), blocks.get(0).getText());
+        assertEquals(List.of("Подзаголовок."), blocks.get(1).getText());
+        assertEquals(List.of("Продолжение текста"), blocks.get(2).getText());
+    }
+
+    @Test
+    void keepsSegmentLinksInBlocks() {
+        TextFragment mail = new TextFragment("test@test.ru", 0, 10, 10, 100, 18)
+                .withLink("mailto:test@test.ru");
+
+        List<TextBlock> blocks = builder.build(0, List.of(mail), List.of());
+
+        assertEquals("mailto:test@test.ru",
+                blocks.get(0).getLines().get(0).segments().get(0).link());
+    }
+
     private static TextFragment chunk(String text, float left, float top, float right, float bottom,
                                       int orientation) {
         return new TextFragment(text, orientation, left, top, right, bottom, STYLE);

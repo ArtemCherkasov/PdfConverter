@@ -5,8 +5,13 @@ import converter.domain.text.TextStyle;
 import org.apache.pdfbox.contentstream.operator.Operator;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.pdmodel.graphics.color.PDColor;
+import org.apache.pdfbox.pdmodel.interactive.action.PDActionURI;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotation;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
 
@@ -36,7 +41,37 @@ public final class PdfBoxTextFragmentExtractor {
         if (pageIndex < 0 || pageIndex >= document.getNumberOfPages()) {
             return List.of();
         }
-        return convert(readPositions(pageIndex));
+        return convert(readPositions(pageIndex), readLinks(pageIndex));
+    }
+
+    /**
+     * Области гиперссылок страницы: прямоугольники аннотаций с адресом.
+     * Координаты переводятся в систему страницы с осью Y вниз.
+     */
+    private List<LinkArea> readLinks(int pageIndex) {
+        List<LinkArea> areas = new ArrayList<>();
+        try {
+            PDPage page = document.getPage(pageIndex);
+            float height = page.getMediaBox().getHeight();
+            for (PDAnnotation annotation : page.getAnnotations()) {
+                if (!(annotation instanceof PDAnnotationLink link)) {
+                    continue;
+                }
+                if (!(link.getAction() instanceof PDActionURI action)) {
+                    continue;
+                }
+                String uri = action.getURI();
+                PDRectangle rect = link.getRectangle();
+                if (uri == null || uri.isBlank() || rect == null) {
+                    continue;
+                }
+                areas.add(new LinkArea(rect.getLowerLeftX(), height - rect.getUpperRightY(),
+                        rect.getUpperRightX(), height - rect.getLowerLeftY(), uri));
+            }
+        } catch (IOException | RuntimeException exception) {
+            // Битые аннотации не должны ронять страницу — ссылки не критичны.
+        }
+        return areas;
     }
 
     private List<ColoredPosition> readPositions(int pageIndex) throws IOException {
@@ -53,7 +88,7 @@ public final class PdfBoxTextFragmentExtractor {
         return stripper.positions();
     }
 
-    private List<TextFragment> convert(List<ColoredPosition> positions) {
+    private List<TextFragment> convert(List<ColoredPosition> positions, List<LinkArea> links) {
         List<TextFragment> fragments = new ArrayList<>();
         for (ColoredPosition entry : positions) {
             TextPosition position = entry.position();
@@ -85,10 +120,20 @@ public final class PdfBoxTextFragmentExtractor {
             if (run <= 0 || height <= 0) {
                 continue;
             }
-            fragments.add(box(text, orientation, x, y, run, height,
-                    style(position, height, entry.rgb())));
+            fragments.add(withLink(box(text, orientation, x, y, run, height,
+                    style(position, height, entry.rgb())), links));
         }
         return fragments;
+    }
+
+    /** Проставляет ссылку, если центр фрагмента лежит в аннотации-гиперссылке. */
+    private static TextFragment withLink(TextFragment fragment, List<LinkArea> links) {
+        for (LinkArea area : links) {
+            if (fragment.belongsTo(area.left(), area.top(), area.right(), area.bottom())) {
+                return fragment.withLink(area.uri());
+            }
+        }
+        return fragment;
     }
 
     /** Начертание фрагмента: гарнитура, размер, жирность, курсив и цвет. */
@@ -116,6 +161,10 @@ public final class PdfBoxTextFragmentExtractor {
 
     /** Позиция текста вместе с цветом заливки в момент отрисовки. */
     private record ColoredPosition(TextPosition position, int rgb) {
+    }
+
+    /** Прямоугольник аннотации-гиперссылки и её адрес (Y вниз). */
+    private record LinkArea(float left, float top, float right, float bottom, String uri) {
     }
 
     /** Собирает TextPosition страницы вместе с цветом текста. */

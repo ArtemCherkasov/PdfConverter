@@ -12,21 +12,39 @@ import converter.domain.text.TextSegment;
 import converter.port.text.TextBlockBuilder;
 
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Собирает текст вне таблиц в блоки-абзацы. Фрагменты, попавшие в габариты
  * таблиц, отбрасываются — их обрабатывает {@link DefaultTextBinder}.
+ *
+ * Текст страницы разбивается на колонки по пустым вертикальным коридорам и
+ * читается последовательно: вся колонка сверху вниз, затем следующая. Внутри
+ * колонки соседние строки склеиваются в абзац, пока не начинается новая
+ * логическая строка (нумерованный или «кричащий» заголовок), пока разрыв по Y
+ * не превысит высоту строки и пока предыдущая строка не окажется узкой
+ * (подзаголовок/сноска между колонками и полями).
  *
  * Дополнительно определяет выравнивание колонок: если правые края фрагментов
  * совпадают у нескольких строк или с правым краем контента страницы, фрагмент
  * считается право-выровненным (так переносятся суммы из исходного PDF).
  */
 public final class DefaultTextBlockBuilder implements TextBlockBuilder {
+
+    /** Строка короче этой доли медианной длины строки колонки — подзаголовок/сноска. */
+    private static final float NARROW_LINE_RATIO = 0.5f;
+    /** Минимум строк в колонке: иначе это не колонка, а случайный узкий коридор. */
+    private static final int MIN_BAND_LINES = 3;
+    /** Нумерованный заголовок: «3.3.2.1.», «1.2.» и т.п. */
+    private static final Pattern NUMBERED_HEADING = Pattern.compile("^\\d+(\\.\\d+)+\\.?\\s");
+    /** Минимум букв, чтобы «кричащий» заголовок не ловил односимвольные обозначения. */
+    private static final int SCREAMING_MIN_LETTERS = 4;
+    private static final int[] ORIENTATIONS = {0, 90, 180, 270};
 
     @Override
     public List<TextBlock> build(int pageIndex, List<TextFragment> fragments,
@@ -36,31 +54,26 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
             return List.of();
         }
 
+        Map<Integer, List<TextFragment>> byOrientation = byOrientation(free);
         List<BlockDraft> drafts = new ArrayList<>();
-        for (Map.Entry<Integer, List<TextFragment>> entry : byOrientation(free).entrySet()) {
-            int orientation = entry.getKey();
-            List<TextLine> lines = TextLines.group(entry.getValue(), orientation);
-            List<TextLine> current = new ArrayList<>();
-            for (TextLine line : lines) {
-                if (!current.isEmpty() && !sameBlock(current.get(current.size() - 1), line, orientation)) {
-                    drafts.add(new BlockDraft(current, orientation));
-                    current = new ArrayList<>();
-                }
-                current.add(line);
+        for (int orientation : ORIENTATIONS) {
+            List<TextFragment> group = byOrientation.get(orientation);
+            if (group == null) {
+                continue;
             }
-            if (!current.isEmpty()) {
-                drafts.add(new BlockDraft(current, orientation));
+            List<TextLine> lines = TextLines.group(group, orientation);
+            if (!lines.isEmpty()) {
+                drafts.addAll(orientation == 0
+                        ? bandDrafts(lines, group)
+                        : drafts(lines, orientation));
             }
         }
 
         PageEdges edges = PageEdges.of(drafts);
-        List<TextBlock> blocks = new ArrayList<>();
+        List<TextBlock> blocks = new ArrayList<>(drafts.size());
         for (BlockDraft draft : drafts) {
             blocks.add(toBlock(pageIndex, draft, edges));
         }
-
-        blocks.sort(Comparator.comparingDouble(TextBlock::getTop)
-                .thenComparingDouble(TextBlock::getLeft));
         return blocks;
     }
 
@@ -104,9 +117,186 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
         return groups;
     }
 
-    /** Соседние строки — один абзац, если совпадают начертание, отступ и межстрочный зазор. */
-    private static boolean sameBlock(TextLine previous, TextLine current, int orientation) {
+    /**
+     * Абзацы страницы с учётом колонок. Строки режутся на части по пустым
+     * вертикальным коридорам: текст соседних колонок не склеивается в одну
+     * строку, а блоки выдаются последовательно — вся колонка, затем следующая.
+     * Если коридоры найдены случайно (в колонке меньше {@link #MIN_BAND_LINES}
+     * строк), страница читается как один поток.
+     */
+    private static List<BlockDraft> bandDrafts(List<TextLine> lines, List<TextFragment> fragments) {
+        List<float[]> bands = columnBands(fragments);
+        if (bands.isEmpty()) {
+            return drafts(lines, 0);
+        }
+
+        List<List<TextLine>> byBand = new ArrayList<>(bands.size());
+        for (int i = 0; i < bands.size(); i++) {
+            byBand.add(new ArrayList<>());
+        }
+        for (TextLine line : lines) {
+            List<List<TextSegment>> parts = new ArrayList<>(bands.size());
+            for (int i = 0; i < bands.size(); i++) {
+                parts.add(new ArrayList<>());
+            }
+            for (TextSegment segment : line.segments()) {
+                parts.get(nearestBand(bands, segment)).add(segment);
+            }
+            for (int i = 0; i < bands.size(); i++) {
+                if (!parts.get(i).isEmpty()) {
+                    byBand.get(i).add(part(line, parts.get(i)));
+                }
+            }
+        }
+
+        List<List<TextLine>> nonEmpty = new ArrayList<>(bands.size());
+        for (List<TextLine> band : byBand) {
+            if (!band.isEmpty()) {
+                nonEmpty.add(band);
+            }
+        }
+        if (nonEmpty.size() < 2) {
+            return drafts(lines, 0);
+        }
+        for (List<TextLine> band : nonEmpty) {
+            if (band.size() < MIN_BAND_LINES) {
+                return drafts(lines, 0);
+            }
+        }
+
+        List<BlockDraft> drafts = new ArrayList<>();
+        for (List<TextLine> band : nonEmpty) {
+            drafts.addAll(drafts(band, 0));
+        }
+        return drafts;
+    }
+
+    /** Колонки страницы: интервалы {@code {left, right}} между пустыми коридорами. */
+    private static List<float[]> columnBands(List<TextFragment> fragments) {
+        List<float[]> gutters = TextLines.columnGutters(fragments, 0);
+        if (gutters.isEmpty()) {
+            return List.of();
+        }
+        float min = Float.MAX_VALUE;
+        float max = -Float.MAX_VALUE;
+        for (TextFragment fragment : fragments) {
+            min = Math.min(min, fragment.left());
+            max = Math.max(max, fragment.right());
+        }
+        List<float[]> bands = new ArrayList<>();
+        float start = min;
+        for (float[] gutter : gutters) {
+            if (gutter[0] > start) {
+                bands.add(new float[]{start, gutter[0]});
+            }
+            start = Math.max(start, gutter[1]);
+        }
+        if (max > start) {
+            bands.add(new float[]{start, max});
+        }
+        return bands.size() < 2 ? List.of() : bands;
+    }
+
+    /** Колонка, на которую приходится большая часть сегмента; иначе — ближайшая. */
+    private static int nearestBand(List<float[]> bands, TextSegment segment) {
+        int best = 0;
+        float bestOverlap = -Float.MAX_VALUE;
+        for (int i = 0; i < bands.size(); i++) {
+            float[] band = bands.get(i);
+            float overlap = Math.min(segment.right(), band[1])
+                    - Math.max(segment.left(), band[0]);
+            if (overlap > bestOverlap) {
+                best = i;
+                bestOverlap = overlap;
+            }
+        }
+        return best;
+    }
+
+    /** Часть строки внутри одной колонки: только её сегменты и их габарит. */
+    private static TextLine part(TextLine line, List<TextSegment> segments) {
+        if (segments.size() == line.segments().size()) {
+            return line;
+        }
+        float left = Float.MAX_VALUE;
+        float top = Float.MAX_VALUE;
+        float right = -Float.MAX_VALUE;
+        float bottom = -Float.MAX_VALUE;
+        StringBuilder text = new StringBuilder();
+        for (TextSegment segment : segments) {
+            left = Math.min(left, segment.left());
+            top = Math.min(top, segment.top());
+            right = Math.max(right, segment.right());
+            bottom = Math.max(bottom, segment.bottom());
+            if (text.length() > 0) {
+                text.append(' ');
+            }
+            text.append(segment.text());
+        }
+        return new TextLine(text.toString(), line.style(), line.orientation(),
+                left, top, right, bottom, segments);
+    }
+
+    /** Абзацы одного потока строк в порядке чтения (сверху вниз вдоль направления). */
+    private static List<BlockDraft> drafts(List<TextLine> lines, int orientation) {
+        if (lines.isEmpty()) {
+            return List.of();
+        }
+        float narrowLimit = narrowLimit(lines, orientation);
+        List<BlockDraft> drafts = new ArrayList<>();
+        List<TextLine> current = new ArrayList<>();
+        for (TextLine line : lines) {
+            if (!current.isEmpty()
+                    && !sameBlock(current.get(current.size() - 1), line, orientation, narrowLimit)) {
+                drafts.add(new BlockDraft(current, orientation));
+                current = new ArrayList<>();
+            }
+            current.add(line);
+        }
+        if (!current.isEmpty()) {
+            drafts.add(new BlockDraft(current, orientation));
+        }
+        return drafts;
+    }
+
+    /** Порог «узкой» строки — половина медианной длины строки потока; 0 — не применяем. */
+    private static float narrowLimit(List<TextLine> lines, int orientation) {
+        if (lines.size() < 2) {
+            return 0f;
+        }
+        float[] lengths = new float[lines.size()];
+        for (int i = 0; i < lines.size(); i++) {
+            lengths[i] = length(lines.get(i), orientation);
+        }
+        Arrays.sort(lengths);
+        float median = lengths[lengths.length / 2];
+        return median > 0 ? median * NARROW_LINE_RATIO : 0f;
+    }
+
+    /** Длина строки вдоль направления текста. */
+    private static float length(TextLine line, int orientation) {
+        boolean vertical = orientation == 90 || orientation == 270;
+        return vertical ? line.bottom() - line.top() : line.right() - line.left();
+    }
+
+    /**
+     * Соседние строки — один абзац, если совпадают начертание, отступ и
+     * межстрочный зазор. Строка-заголовок начинает новый абзац, после узкой
+     * строки (подзаголовок/сноска) абзац закрывается, а разрыв по Y больше
+     * высоты строки — аналог Y-cut.
+     */
+    private static boolean sameBlock(TextLine previous, TextLine current,
+                                     int orientation, float narrowLimit) {
         if (!previous.style().equals(current.style())) {
+            return false;
+        }
+        if (startsLogicalBlock(current)) {
+            return false;
+        }
+        if (isNarrowHeading(previous, current, narrowLimit, orientation)) {
+            return false;
+        }
+        if (narrowLimit > 0 && length(previous, orientation) <= narrowLimit) {
             return false;
         }
         boolean vertical = orientation == 90 || orientation == 270;
@@ -123,7 +313,97 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
             case 270 -> current.left() - previous.right();
             default -> current.top() - previous.bottom();
         };
-        return gap <= 1.5f * Math.max(previous.style().fontSize(), current.style().fontSize());
+        float height = Math.max(previous.thickness(), current.thickness());
+        return gap <= height;
+    }
+
+    /**
+     * Строка начинает новый логический блок: нумерованный заголовок
+     * («3.3.2.1. …»), «кричащий» заголовок (капслок) или строка-подпись с
+     * двоеточием на конце.
+     */
+    private static boolean startsLogicalBlock(TextLine line) {
+        String text = line.text().strip();
+        if (text.isEmpty()) {
+            return false;
+        }
+        return isNumberedHeading(text)
+                || endsWithColon(text)
+                || isScreaming(text);
+    }
+
+    /**
+     * Нумерованный заголовок: «3.3.2.1. …». Ссылка на пункт посреди фразы
+     * («…предусмотренном п. 7.5.2.2. Правил;») заголовком не считается —
+     * хвостовые запятая, точка с запятой и дефис выдают продолжение фразы.
+     */
+    private static boolean isNumberedHeading(String text) {
+        if (!NUMBERED_HEADING.matcher(text).find()) {
+            return false;
+        }
+        char last = text.charAt(text.length() - 1);
+        return last != ',' && last != ';' && last != ':' && last != '-';
+    }
+
+    /** Двоеточие в конце — подпись/заголовок; режем только строки с заглавной буквы. */
+    private static boolean endsWithColon(String text) {
+        if (!text.endsWith(":")) {
+            return false;
+        }
+        for (int i = 0; i < text.length(); i++) {
+            char symbol = text.charAt(i);
+            if (Character.isLetterOrDigit(symbol)) {
+                return Character.isUpperCase(symbol) || Character.isDigit(symbol);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Узкая короткая строка — подзаголовок/сноска между колонками и полями.
+     * Заголовком считаем только осмысленную строку: она идёт после законченного
+     * предложения, начинается с заглавной буквы и не обрывается на знаке
+     * продолжения — иначе это хвост предыдущего абзаца.
+     */
+    private static boolean isNarrowHeading(TextLine previous, TextLine current,
+                                           float narrowLimit, int orientation) {
+        if (narrowLimit <= 0 || length(current, orientation) > narrowLimit) {
+            return false;
+        }
+        String text = current.text().strip();
+        if (text.isEmpty() || !Character.isUpperCase(text.charAt(0))) {
+            return false;
+        }
+        char last = text.charAt(text.length() - 1);
+        if (last == ',' || last == ';' || last == '-') {
+            return false;
+        }
+        return endsSentence(previous.text());
+    }
+
+    /** Строка заканчивает предложение — после неё может начинаться подзаголовок. */
+    private static boolean endsSentence(String text) {
+        String value = text.strip();
+        if (value.isEmpty()) {
+            return true;
+        }
+        char last = value.charAt(value.length() - 1);
+        return last == '.' || last == '!' || last == '?' || last == ';' || last == ':';
+    }
+
+    private static boolean isScreaming(String text) {
+        int letters = 0;
+        int upper = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char symbol = text.charAt(i);
+            if (Character.isLetter(symbol)) {
+                letters++;
+                if (Character.isUpperCase(symbol)) {
+                    upper++;
+                }
+            }
+        }
+        return letters >= SCREAMING_MIN_LETTERS && letters == upper;
     }
 
     private static TextBlock toBlock(int pageIndex, BlockDraft draft, PageEdges edges) {
@@ -156,7 +436,7 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
                     ? TextAlignment.RIGHT
                     : TextAlignment.LEFT;
             segments.add(new TextSegment(segment.text(), segment.left(), segment.top(),
-                    segment.right(), segment.bottom(), alignment));
+                    segment.right(), segment.bottom(), alignment, segment.link()));
         }
         return new TextLine(line.text(), line.style(), line.orientation(),
                 line.left(), line.top(), line.right(), line.bottom(), segments);

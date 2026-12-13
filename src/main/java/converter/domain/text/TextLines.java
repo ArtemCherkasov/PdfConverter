@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -58,14 +59,15 @@ public final class TextLines {
         List<TextLine> lines = new ArrayList<>();
         for (List<TextFragment> group : grouped) {
             group.sort(readingOrder(orientation));
-            String text = join(group, orientation);
+            List<TextFragment> linked = applyLinks(group, orientation);
+            String text = join(linked, orientation);
             if (text == null) {
                 continue;
             }
-            float[] bounds = bounds(group);
-            lines.add(new TextLine(text, dominantStyle(group), orientation,
+            float[] bounds = bounds(linked);
+            lines.add(new TextLine(text, dominantStyle(linked), orientation,
                     bounds[0], bounds[1], bounds[2], bounds[3],
-                    segments(group, orientation, gutters)));
+                    segments(linked, orientation, gutters)));
         }
         return lines;
     }
@@ -150,20 +152,71 @@ public final class TextLines {
     }
 
     private static String join(List<TextFragment> line, int orientation) {
+        return append(line, orientation, null, null);
+    }
+
+    /**
+     * Собирает текст строки и запоминает диапазоны символов каждого фрагмента
+     * (в массивах {@code starts}/{@code ends}, если они переданы).
+     */
+    private static String append(List<TextFragment> line, int orientation,
+                                 int[] starts, int[] ends) {
         StringBuilder text = new StringBuilder();
         TextFragment previous = null;
-        for (TextFragment chunk : line) {
+        for (int i = 0; i < line.size(); i++) {
+            TextFragment chunk = line.get(i);
             String value = chunk.text().trim();
+            if (starts != null) {
+                starts[i] = -1;
+            }
             if (value.isEmpty()) {
                 continue;
             }
             if (previous != null && needsSpace(previous, chunk, orientation)) {
                 text.append(' ');
             }
+            if (starts != null) {
+                starts[i] = text.length();
+            }
             text.append(value);
+            if (ends != null) {
+                ends[i] = text.length();
+            }
             previous = chunk;
         }
         return text.length() == 0 ? null : text.toString();
+    }
+
+    /**
+     * Проставляет фрагментам адреса ссылок: распознанные URL и почта плюс уже
+     * найденные аннотации PDF (у них приоритет).
+     */
+    private static List<TextFragment> applyLinks(List<TextFragment> line, int orientation) {
+        int[] starts = new int[line.size()];
+        int[] ends = new int[line.size()];
+        String text = append(line, orientation, starts, ends);
+        if (text == null) {
+            return line;
+        }
+        List<Links.Match> matches = Links.detect(text);
+        if (matches.isEmpty()) {
+            return line;
+        }
+        List<TextFragment> linked = new ArrayList<>(line.size());
+        for (int i = 0; i < line.size(); i++) {
+            TextFragment chunk = line.get(i);
+            String link = chunk.link();
+            if (link == null && starts[i] >= 0) {
+                for (Links.Match match : matches) {
+                    if (starts[i] < match.end() && ends[i] > match.start()) {
+                        link = match.uri();
+                        break;
+                    }
+                }
+            }
+            linked.add(link == null ? chunk : chunk.withLink(link));
+        }
+        return linked;
     }
 
     private static boolean needsSpace(TextFragment previous, TextFragment current, int orientation) {
@@ -186,8 +239,11 @@ public final class TextLines {
      * Слово-разрывы в одной строке перекрываются словами других строк, а межколоночный
      * жёлоб остаётся почти не перекрытым на всей высоте блока, поэтому его видно по
      * накопленному покрытию оси.
+     *
+     * @return интервалы {@code {начало, конец}} вдоль направления текста; пустой
+     * список, если текст однородный или данных для колонок недостаточно
      */
-    private static List<float[]> columnGutters(List<TextFragment> fragments, int orientation) {
+    public static List<float[]> columnGutters(List<TextFragment> fragments, int orientation) {
         if (fragments.size() < 4) {
             return List.of();
         }
@@ -274,6 +330,10 @@ public final class TextLines {
 
     private static boolean isSegmentBreak(TextFragment previous, TextFragment current,
                                           int orientation, List<float[]> gutters) {
+        // Ссылка — отдельный фрагмент: её надо обернуть в гиперссылку целиком.
+        if (!Objects.equals(previous.link(), current.link())) {
+            return true;
+        }
         float gap = gap(previous, current, orientation);
         if (gap <= 0) {
             return false;
@@ -310,6 +370,24 @@ public final class TextLines {
             return;
         }
         float[] bounds = bounds(chunks);
-        segments.add(new TextSegment(text, bounds[0], bounds[1], bounds[2], bounds[3]));
+        segments.add(new TextSegment(text, bounds[0], bounds[1], bounds[2], bounds[3],
+                TextAlignment.LEFT, link(chunks)));
+    }
+
+    /** Адрес ссылки сегмента: все его фрагменты — одна ссылка (иначе null). */
+    private static String link(List<TextFragment> chunks) {
+        String link = null;
+        for (TextFragment chunk : chunks) {
+            if (chunk.text().isBlank()) {
+                continue;
+            }
+            if (link == null) {
+                link = chunk.link();
+            }
+            if (!Objects.equals(link, chunk.link())) {
+                return null;
+            }
+        }
+        return link;
     }
 }
