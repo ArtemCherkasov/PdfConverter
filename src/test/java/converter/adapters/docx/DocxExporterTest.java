@@ -10,7 +10,9 @@ import converter.domain.text.TextBlock;
 import converter.domain.text.TextFragment;
 import converter.domain.text.TextLine;
 import converter.domain.text.TextSegment;
+import converter.domain.text.TextSegment;
 import converter.domain.text.TextStyle;
+import converter.testsupport.TableFixtures;
 import org.apache.poi.util.Units;
 import org.apache.poi.xwpf.usermodel.ParagraphAlignment;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
@@ -18,6 +20,7 @@ import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFRun;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
+import org.apache.poi.xwpf.usermodel.XWPFTableRow;
 import org.junit.jupiter.api.Test;
 import org.openxmlformats.schemas.drawingml.x2006.wordprocessingDrawing.CTAnchor;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTFramePr;
@@ -25,7 +28,12 @@ import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTSectPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblPPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STBorder;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STHAnchor;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STHeightRule;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STLineSpacingRule;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STMerge;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STPageOrientation;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblLayoutType;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblWidth;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTextDirection;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STVAnchor;
 
@@ -180,10 +188,156 @@ class DocxExporterTest {
         XWPFDocument document = export(graph(true));
 
         XWPFTable table = document.getTables().get(0);
+        assertEquals(STTblWidth.DXA, table.getCTTbl().getTblPr().getTblW().getType());
         assertEquals(400, twips(table.getCTTbl().getTblPr().getTblW().getW()));
+        assertEquals(STTblLayoutType.FIXED, table.getCTTbl().getTblPr().getTblLayout().getType());
         assertEquals(200, twips(table.getCTTbl().getTblGrid().getGridColArray(0).getW()));
         assertEquals(200, twips(table.getCTTbl().getTblGrid().getGridColArray(1).getW()));
         assertEquals(200, twips(table.getRow(0).getCtRow().getTrPr().getTrHeightArray(0).getVal()));
+        assertEquals(STHeightRule.EXACT,
+                table.getRow(0).getCtRow().getTrPr().getTrHeightArray(0).getHRule());
+    }
+
+    @Test
+    void writesFixedLayoutAndCellWidthsForEveryCell() throws IOException {
+        XWPFDocument document = export(graph(true));
+
+        XWPFTable table = document.getTables().get(0);
+        assertEquals(400, twips(table.getCTTbl().getTblPr().getTblW().getW()));
+        for (XWPFTableRow row : table.getRows()) {
+            int total = 0;
+            for (XWPFTableCell cell : row.getTableCells()) {
+                assertEquals(STTblWidth.DXA, cell.getCTTc().getTcPr().getTcW().getType());
+                total += cellWidth(cell);
+            }
+            assertEquals(400, total);
+        }
+    }
+
+    @Test
+    void writesSpannedWidthOnMergedCells() throws IOException {
+        XWPFDocument document = export(graph(false));
+
+        XWPFTable table = document.getTables().get(0);
+        XWPFTableCell merged = table.getRow(0).getCell(0);
+        assertEquals(2, merged.getCTTc().getTcPr().getGridSpan().getVal().intValue());
+        assertEquals(400, cellWidth(merged));
+        assertEquals(200, cellWidth(table.getRow(1).getCell(0)));
+        assertEquals(200, cellWidth(table.getRow(1).getCell(1)));
+    }
+
+    @Test
+    void writesWidthOnVerticallyMergedRows() throws IOException {
+        TableGraph graph = TableFixtures.mergedLeftColumn();
+        graph.prepare();
+
+        XWPFDocument document = export(graph);
+
+        XWPFTable table = document.getTables().get(0);
+        assertEquals(STMerge.RESTART,
+                table.getRow(0).getCell(0).getCTTc().getTcPr().getVMerge().getVal());
+        assertEquals(STMerge.CONTINUE,
+                table.getRow(1).getCell(0).getCTTc().getTcPr().getVMerge().getVal());
+        assertEquals(200, cellWidth(table.getRow(0).getCell(0)));
+        assertEquals(200, cellWidth(table.getRow(1).getCell(0)));
+    }
+
+    @Test
+    void writesZeroCellMarginsToKeepColumnGrid() throws IOException {
+        XWPFDocument document = export(graph(true));
+
+        var margins = document.getTables().get(0).getCTTbl().getTblPr().getTblCellMar();
+        assertEquals(0, twips(margins.getLeft().getW()));
+        assertEquals(0, twips(margins.getRight().getW()));
+        assertEquals(0, twips(margins.getTop().getW()));
+        assertEquals(0, twips(margins.getBottom().getW()));
+        assertEquals(STTblWidth.DXA, margins.getLeft().getType());
+    }
+
+    @Test
+    void indentsLeftAlignedCellTextByPdfInset() throws IOException {
+        TableGraph graph = graph(true);
+        new DefaultTextBinder().bind(graph, List.of(chunk("Hello", 0, 0, 3, 3)));
+
+        XWPFDocument document = export(graph);
+
+        XWPFParagraph paragraph = document.getTables().get(0).getRow(0).getCell(0)
+                .getParagraphs().get(0);
+        assertEquals(ParagraphAlignment.LEFT, paragraph.getAlignment());
+        assertEquals(72, paragraph.getIndentationLeft());
+    }
+
+    @Test
+    void writesAutoLineSpacingInCells() throws IOException {
+        TableGraph graph = graph(true);
+        new DefaultTextBinder().bind(graph, List.of(chunk("Hello", 2, 1, 8, 3)));
+
+        XWPFDocument document = export(graph);
+
+        XWPFTableCell cell = document.getTables().get(0).getRow(0).getCell(0);
+        assertEquals(STLineSpacingRule.AUTO,
+                cell.getParagraphs().get(0).getCTP().getPPr().getSpacing().getLineRule());
+    }
+
+    @Test
+    void writesThinParagraphInEmptyCells() throws IOException {
+        XWPFDocument document = export(graph(true));
+
+        XWPFTableCell cell = document.getTables().get(0).getRow(0).getCell(0);
+        var spacing = cell.getParagraphs().get(0).getCTP().getPPr().getSpacing();
+        assertEquals(STLineSpacingRule.EXACT, spacing.getLineRule());
+        assertEquals(20, twips(spacing.getLine()));
+    }
+
+    @Test
+    void keepsFractionalFontSizeInHalfPoints() throws IOException {
+        TableGraph graph = graph(true);
+        TextStyle style = new TextStyle("Arial", 9.6f, false, false);
+        new DefaultTextBinder().bind(graph, List.of(new TextFragment("text", 0,
+                2, 1, 8, 3, style)));
+
+        XWPFDocument document = export(graph);
+
+        XWPFTableCell cell = document.getTables().get(0).getRow(0).getCell(0);
+        assertEquals(9.5, cell.getParagraphs().get(0).getRuns().get(0)
+                .getFontSizeAsDouble(), 0.01);
+    }
+
+    @Test
+    void writesTabStopsForMultiColumnCellLine() throws IOException {
+        TableGraph graph = graph(true);
+        new DefaultTextBinder().bind(graph, List.of(
+                chunk("Left", 0.5f, 1, 2f, 3),
+                chunk("Right", 9f, 1, 9.8f, 3)));
+
+        XWPFDocument document = export(graph);
+
+        XWPFTableCell cell = document.getTables().get(0).getRow(0).getCell(0);
+        var tabs = cell.getParagraphs().get(0).getCTP().getPPr().getTabs();
+        assertNotNull(tabs);
+        assertTrue(tabs.sizeOfTabArray() >= 1);
+    }
+
+    @Test
+    void scalesTextToPdfLineWidth() throws IOException {
+        TextStyle style = new TextStyle("Arial", 10f, false, false);
+        TextSegment segment = new TextSegment("WWWWWWWW", 10, 20, 95, 30, TextAlignment.LEFT);
+        TextLine line = new TextLine("WWWWWWWW", style, 0, 10, 20, 95, 30, List.of(segment));
+        TextBlock block = new TextBlock(0, 10, 20, 95, 30, 0, List.of(line), style);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(
+                List.of(new PageGeometry(595, 842)), List.of(), List.of(block), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        XWPFRun run = paragraph(document, "WWWWWWWW").getRuns().get(0);
+        assertNotNull(run.getCTR().getRPr());
+        assertEquals(1, run.getCTR().getRPr().sizeOfWArray());
+        assertTrue(((Number) run.getCTR().getRPr().getWArray(0).getVal()).intValue() > 100);
+    }
+
+    private static int cellWidth(XWPFTableCell cell) {
+        return twips(cell.getCTTc().getTcPr().getTcW().getW());
     }
 
     private static int twips(Object value) {

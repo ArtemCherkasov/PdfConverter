@@ -3,8 +3,10 @@ package converter.domain.text;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Собирает из посимвольных фрагментов строки текста: группирует фрагменты по
@@ -19,6 +21,10 @@ public final class TextLines {
             Comparator.comparingDouble(TextFragment::left);
     /** Разрыв больше этого числа толщин считается границей колонки внутри строки. */
     private static final float SEGMENT_GAP_FACTOR = 2.5f;
+    /** Минимальная ширина пустой вертикальной полосы, считающейся границей колонок. */
+    private static final float GUTTER_MIN_WIDTH = 4f;
+    /** Доля от максимального покрытия, ниже которой полоса считается пустой. */
+    private static final float GUTTER_COVERAGE_RATIO = 0.12f;
 
     private TextLines() {
     }
@@ -32,6 +38,8 @@ public final class TextLines {
             }
         }
         sorted.sort(lineOrder(orientation));
+
+        List<float[]> gutters = columnGutters(sorted, orientation);
 
         List<List<TextFragment>> grouped = new ArrayList<>();
         List<TextFragment> current = null;
@@ -54,7 +62,8 @@ public final class TextLines {
             }
             float[] bounds = bounds(group);
             lines.add(new TextLine(text, dominantStyle(group), orientation,
-                    bounds[0], bounds[1], bounds[2], bounds[3], segments(group, orientation)));
+                    bounds[0], bounds[1], bounds[2], bounds[3],
+                    segments(group, orientation, gutters)));
         }
         return lines;
     }
@@ -94,9 +103,12 @@ public final class TextLines {
 
     private static Comparator<TextFragment> lineOrder(int orientation) {
         return switch (orientation) {
-            case 90, 270 -> BY_LEFT_ASC;
-            case 180 -> BY_TOP_ASC.reversed();
-            default -> BY_TOP_ASC;
+            case 90 -> BY_LEFT_ASC.thenComparing(BY_TOP_ASC.reversed());
+            case 270 -> BY_LEFT_ASC.thenComparing(BY_TOP_ASC);
+            case 180 -> Comparator.comparingDouble((TextFragment f) -> f.top()).reversed()
+                    .thenComparing(BY_LEFT_ASC.reversed());
+            default -> Comparator.comparingDouble((TextFragment f) -> f.bottom())
+                    .thenComparing(BY_LEFT_ASC);
         };
     }
 
@@ -109,12 +121,25 @@ public final class TextLines {
         };
     }
 
+    /**
+     * Одна ли строка: у горизонтального текста сравниваем базовую линию (низ
+     * габарита), а не верх. Верх зависит от размера шрифта, и строки с разными
+     * кеглями на соседних базовых линиях иначе склеивались бы в одну.
+     */
     private static boolean sameLine(TextFragment anchor, TextFragment chunk, int orientation) {
-        boolean vertical = orientation == 90 || orientation == 270;
-        float shift = vertical
-                ? Math.abs(chunk.left() - anchor.left())
-                : Math.abs(chunk.top() - anchor.top());
-        return shift <= Math.max(thickness(anchor, orientation), thickness(chunk, orientation)) / 2.0f;
+        float tolerance = Math.max(1f, Math.max(thickness(anchor, orientation),
+                thickness(chunk, orientation)) * 0.15f);
+        return Math.abs(baseline(anchor, orientation) - baseline(chunk, orientation)) <= tolerance;
+    }
+
+    /** Координата базовой линии поперёк направления текста. */
+    private static float baseline(TextFragment chunk, int orientation) {
+        return switch (orientation) {
+            case 90 -> chunk.right();
+            case 270 -> chunk.left();
+            case 180 -> chunk.top();
+            default -> chunk.bottom();
+        };
     }
 
     private static float thickness(TextFragment chunk, int orientation) {
@@ -154,13 +179,86 @@ public final class TextLines {
         };
     }
 
-    /** Делит строку на колонки по большим разрывам и считает их габариты. */
-    private static List<TextSegment> segments(List<TextFragment> line, int orientation) {
+    /**
+     * Пустые вертикальные полосы страницы/ячейки — границы колонок текста.
+     * Слово-разрывы в одной строке перекрываются словами других строк, а межколоночный
+     * жёлоб остаётся почти не перекрытым на всей высоте блока, поэтому его видно по
+     * накопленному покрытию оси.
+     */
+    private static List<float[]> columnGutters(List<TextFragment> fragments, int orientation) {
+        if (fragments.size() < 4) {
+            return List.of();
+        }
+        boolean vertical = orientation == 90 || orientation == 270;
+        float min = Float.MAX_VALUE;
+        float max = -Float.MAX_VALUE;
+        Set<Long> baselines = new HashSet<>();
+        for (TextFragment chunk : fragments) {
+            float start = vertical ? chunk.top() : chunk.left();
+            float end = vertical ? chunk.bottom() : chunk.right();
+            min = Math.min(min, start);
+            max = Math.max(max, end);
+            baselines.add((long) Math.round(baseline(chunk, orientation) * 2f));
+        }
+        // Границы колонок ищутся только для многострочного текста: у одной строки
+        // любая дырка между словами выглядит как пустая полоса.
+        if (baselines.size() < 3 || max - min < 20f) {
+            return List.of();
+        }
+        int size = (int) Math.ceil(max - min) + 1;
+        int[] cover = new int[size];
+        for (TextFragment chunk : fragments) {
+            float start = (vertical ? chunk.top() : chunk.left()) - min;
+            float end = (vertical ? chunk.bottom() : chunk.right()) - min;
+            int from = Math.max(0, (int) Math.floor(start));
+            int to = Math.min(size, (int) Math.ceil(end));
+            for (int i = from; i < to; i++) {
+                cover[i]++;
+            }
+        }
+        int maxCover = 0;
+        for (int value : cover) {
+            maxCover = Math.max(maxCover, value);
+        }
+        int threshold = Math.max(1, Math.round(maxCover * GUTTER_COVERAGE_RATIO));
+        List<float[]> gutters = new ArrayList<>();
+        int runStart = -1;
+        for (int i = 0; i < size; i++) {
+            boolean free = cover[i] <= threshold;
+            if (free && runStart < 0) {
+                runStart = i;
+            } else if (!free && runStart >= 0) {
+                addGutter(gutters, min, runStart, i, size);
+                runStart = -1;
+            }
+        }
+        if (runStart >= 0) {
+            addGutter(gutters, min, runStart, size, size);
+        }
+        return gutters;
+    }
+
+    private static void addGutter(List<float[]> gutters, float min, int from, int to, int size) {
+        // Полосы у самого края контента — это поля, а не границы колонок.
+        if (from == 0 || to >= size) {
+            return;
+        }
+        float start = min + from;
+        float end = min + to;
+        if (end - start >= GUTTER_MIN_WIDTH) {
+            gutters.add(new float[]{start, end});
+        }
+    }
+
+    /** Делит строку на колонки по пустым вертикальным полосам и считает их габариты. */
+    private static List<TextSegment> segments(List<TextFragment> line, int orientation,
+                                              List<float[]> gutters) {
         List<TextSegment> segments = new ArrayList<>();
         List<TextFragment> current = new ArrayList<>();
         for (TextFragment chunk : line) {
             if (!current.isEmpty()
-                    && isSegmentBreak(current.get(current.size() - 1), chunk, orientation)) {
+                    && isSegmentBreak(current.get(current.size() - 1), chunk, orientation,
+                    gutters)) {
                 addSegment(segments, current, orientation);
                 current = new ArrayList<>();
             }
@@ -173,10 +271,34 @@ public final class TextLines {
     }
 
     private static boolean isSegmentBreak(TextFragment previous, TextFragment current,
-                                          int orientation) {
+                                          int orientation, List<float[]> gutters) {
+        float gap = gap(previous, current, orientation);
+        if (gap <= 0) {
+            return false;
+        }
+        if (!gutters.isEmpty()) {
+            float[] interval = gapInterval(previous, current, orientation);
+            for (float[] gutter : gutters) {
+                float center = (gutter[0] + gutter[1]) / 2f;
+                if (center > interval[0] && center < interval[1]) {
+                    return true;
+                }
+            }
+        }
         float thickness = Math.max(1f,
                 Math.max(thickness(previous, orientation), thickness(current, orientation)));
-        return gap(previous, current, orientation) > thickness * SEGMENT_GAP_FACTOR;
+        return gap > thickness * SEGMENT_GAP_FACTOR;
+    }
+
+    /** Незанятый вдоль направления текста интервал между фрагментами: {начало, конец}. */
+    private static float[] gapInterval(TextFragment previous, TextFragment current,
+                                       int orientation) {
+        return switch (orientation) {
+            case 90 -> new float[]{current.bottom(), previous.top()};
+            case 180 -> new float[]{current.right(), previous.left()};
+            case 270 -> new float[]{previous.bottom(), current.top()};
+            default -> new float[]{previous.right(), current.left()};
+        };
     }
 
     private static void addSegment(List<TextSegment> segments, List<TextFragment> chunks,

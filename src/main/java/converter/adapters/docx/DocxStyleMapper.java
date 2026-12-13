@@ -25,7 +25,9 @@ final class DocxStyleMapper {
 
     static void applyStyle(XWPFRun run, TextStyle style) {
         run.setFontFamily(style.fontName());
-        run.setFontSize(style.pointSize());
+        // Дробный размер сохраняем в полупунктах: округление до целого пункта
+        // делает строку выше PDF и приводит к обрезке текста.
+        run.setFontSize(style.fontSize());
         run.setBold(style.bold());
         run.setItalic(style.italic());
         run.setColor(style.color() == null ? TextStyle.DEFAULT_COLOR : style.color());

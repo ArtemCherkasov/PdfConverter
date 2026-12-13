@@ -13,18 +13,26 @@ import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFRun;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTFramePr;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTRPr;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTSpacing;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTcPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTextDirection;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STHAnchor;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STLineSpacingRule;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTabJc;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTextDirection;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STVAnchor;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STWrap;
 
+import java.awt.Font;
+import java.awt.font.FontRenderContext;
 import java.math.BigInteger;
 import java.util.List;
 
 /** Текст DOCX: абзацы-рамки вне таблиц и содержимое ячеек. */
 final class DocxTextRenderer {
+
+    private static final FontRenderContext FRC = new FontRenderContext(null, true, true);
 
     private DocxTextRenderer() {
     }
@@ -64,9 +72,7 @@ final class DocxTextRenderer {
         paragraph.setIndentationLeft(0);
         paragraph.setAlignment(DocxStyleMapper.alignment(segment.alignment()));
 
-        XWPFRun run = paragraph.createRun();
-        DocxStyleMapper.applyStyle(run, style);
-        run.setText(segment.text());
+        addText(paragraph, segment.text(), style, segment.right() - segment.left());
 
         var paragraphProperties = paragraph.getCTP().isSetPPr()
                 ? paragraph.getCTP().getPPr()
@@ -90,6 +96,23 @@ final class DocxTextRenderer {
         frame.setHSpace(BigInteger.ZERO);
         frame.setVSpace(BigInteger.ZERO);
         frame.setAnchorLock(true);
+    }
+
+    /**
+     * Межстрочный интервал в ячейке: Word-интервал “множитель” (lineRule=auto),
+     * подобранный так, чтобы все строки PDF поместились в высоту строки таблицы.
+     * В отличие от “точно”, множитель не обрезает верх/низ глифов.
+     */
+    private static int lineSpacingUnits(TableCell block, TextStyle style, int lineCount) {
+        boolean vertical = block.getTextOrientation() == 90 || block.getTextOrientation() == 270;
+        float available = vertical ? block.bounds().width() : block.bounds().height();
+        float pitch = available / Math.max(1, lineCount);
+        pitch = Math.min(pitch, style.fontSize() * 1.15f);
+        pitch = Math.max(1f, pitch);
+        // Одинарный интервал Word ≈ 1.34 кегля; запас не даёт строке вырасти.
+        float single = style.fontSize() * 1.34f;
+        int units = Math.round(240f * pitch / single);
+        return Math.max(20, units);
     }
 
     /** Переносит строки текста, начертание, поворот и выравнивание в ячейку DOCX. */
@@ -117,15 +140,119 @@ final class DocxTextRenderer {
             cell.removeParagraph(0);
         }
         ParagraphAlignment alignment = DocxStyleMapper.alignment(block.getTextAlignment());
-        for (String line : lines) {
+        int spacingUnits = lineSpacingUnits(block, style, lines.size());
+        for (int i = 0; i < lines.size(); i++) {
             XWPFParagraph paragraph = cell.addParagraph();
-            paragraph.setSpacingBefore(0);
-            paragraph.setSpacingAfter(0);
-            paragraph.setSpacingBetween(style.fontSize() * 1.1f, LineSpacingRule.EXACT);
+            var paragraphProperties = paragraph.getCTP().isSetPPr()
+                    ? paragraph.getCTP().getPPr()
+                    : paragraph.getCTP().addNewPPr();
+            CTSpacing spacing = paragraphProperties.isSetSpacing()
+                    ? paragraphProperties.getSpacing()
+                    : paragraphProperties.addNewSpacing();
+            spacing.setBefore(BigInteger.ZERO);
+            spacing.setAfter(BigInteger.ZERO);
+            spacing.setLine(BigInteger.valueOf(spacingUnits));
+            spacing.setLineRule(STLineSpacingRule.AUTO);
             paragraph.setAlignment(alignment);
-            XWPFRun run = paragraph.createRun();
-            DocxStyleMapper.applyStyle(run, style);
-            run.setText(line);
+            // Отступ текста из PDF (3.6 pt) задаём абзацем, а не полями ячейки:
+            // поля уменьшают полезную ширину узких колонок и Word их расширяет.
+            if (block.getTextAlignment() == TextAlignment.LEFT) {
+                paragraph.setIndentationLeft(DocxUnits.CELL_TEXT_INSET_TWIPS);
+            } else if (block.getTextAlignment() == TextAlignment.RIGHT) {
+                paragraph.setIndentationRight(DocxUnits.CELL_TEXT_INSET_TWIPS);
+            }
+            TextLine line = block.textLineAt(i);
+            if (line != null && line.segments().size() > 1
+                    && block.getTextOrientation() == 0) {
+                paragraph.setAlignment(ParagraphAlignment.LEFT);
+                addSegmentedText(paragraph, line, style, block.bounds().left());
+            } else {
+                addText(paragraph, lines.get(i), style, block.textWidthAt(i));
+            }
+        }
+    }
+
+    /**
+     * Строка ячейки из нескольких колонок: между фрагментами ставятся табуляции
+     * с позициями из PDF, поэтому текст не слипается и не сдвигается.
+     */
+    private static void addSegmentedText(XWPFParagraph paragraph, TextLine line,
+                                         TextStyle style, float cellLeft) {
+        var paragraphProperties = paragraph.getCTP().isSetPPr()
+                ? paragraph.getCTP().getPPr()
+                : paragraph.getCTP().addNewPPr();
+        var tabs = paragraphProperties.isSetTabs()
+                ? paragraphProperties.getTabs()
+                : paragraphProperties.addNewTabs();
+        List<TextSegment> segments = line.segments();
+        for (int i = 1; i < segments.size(); i++) {
+            int position = Math.max(1,
+                    Math.round((segments.get(i).left() - cellLeft) * DocxUnits.POINTS_TO_TWIPS));
+            var tab = tabs.addNewTab();
+            tab.setVal(STTabJc.LEFT);
+            tab.setPos(BigInteger.valueOf(position));
+        }
+        for (int i = 0; i < segments.size(); i++) {
+            if (i > 0) {
+                XWPFRun tabRun = paragraph.createRun();
+                DocxStyleMapper.applyStyle(tabRun, style);
+                tabRun.setText("\t");
+            }
+            TextSegment segment = segments.get(i);
+            addText(paragraph, segment.text(), style, segment.right() - segment.left());
+        }
+    }
+
+    /**
+     * Добавляет текст с подгонкой ширины под PDF. Word не знает исходного
+     * выравнивания по ширине колонки, поэтому масштабируем текст по горизонтали
+     * ({@code w:w}): правый край строки тогда совпадает с оригиналом.
+     */
+    private static void addText(XWPFParagraph paragraph, String text, TextStyle style,
+                                float targetWidth) {
+        XWPFRun run = paragraph.createRun();
+        DocxStyleMapper.applyStyle(run, style);
+        run.setText(text);
+        if (targetWidth <= 0f || text.isBlank()) {
+            return;
+        }
+        float natural = textWidth(text, style);
+        if (natural <= 0f) {
+            return;
+        }
+        int scale = Math.round(100f * targetWidth / natural);
+        if (scale < 50 || scale > 150 || Math.abs(scale - 100) < 1) {
+            return;
+        }
+        CTRPr properties = run.getCTR().isSetRPr()
+                ? run.getCTR().getRPr()
+                : run.getCTR().addNewRPr();
+        var textScale = properties.sizeOfWArray() > 0
+                ? properties.getWArray(0)
+                : properties.addNewW();
+        textScale.setVal(BigInteger.valueOf(scale));
+    }
+
+    /** Ширина текста в пунктах для гарнитуры и размера из PDF. */
+    private static float textWidth(String text, TextStyle style) {
+        try {
+            int awtStyle = Font.PLAIN;
+            if (style.bold()) {
+                awtStyle |= Font.BOLD;
+            }
+            if (style.italic()) {
+                awtStyle |= Font.ITALIC;
+            }
+            Font font = new Font(style.fontName(), awtStyle, 12)
+                    .deriveFont(style.fontSize());
+            // Если гарнитуры нет в системе, Word всё равно подставит другую,
+            // и наша оценка ширины станет неверной — лучше не масштабировать.
+            if (!font.getFamily().equalsIgnoreCase(style.fontName())) {
+                return 0f;
+            }
+            return (float) font.getStringBounds(text, FRC).getWidth();
+        } catch (RuntimeException exception) {
+            return 0f;
         }
     }
 }

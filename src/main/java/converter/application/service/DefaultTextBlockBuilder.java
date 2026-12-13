@@ -1,6 +1,7 @@
 package converter.application.service;
 
 import converter.domain.geometry.Box;
+import converter.domain.table.TableCell;
 import converter.domain.table.TableGraph;
 import converter.domain.text.TextAlignment;
 import converter.domain.text.TextBlock;
@@ -67,19 +68,32 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
                                                     List<TableGraph> tables) {
         List<TextFragment> free = new ArrayList<>();
         for (TextFragment fragment : fragments) {
-            boolean inTable = false;
-            for (TableGraph table : tables) {
-                Box bounds = table.bounds();
-                if (bounds != null && fragment.belongsTo(bounds)) {
-                    inTable = true;
-                    break;
-                }
-            }
-            if (!inTable) {
+            if (!insideAnyCell(fragment, tables)) {
                 free.add(fragment);
             }
         }
         return free;
+    }
+
+    /**
+     * Фрагмент считается табличным, только если он лежит внутри реальной ячейки.
+     * В габаритах таблицы могут быть области без рамок и ячеек (например,
+     * правая половина нижних строк) — их текст должен остаться свободным,
+     * иначе он теряется.
+     */
+    private static boolean insideAnyCell(TextFragment fragment, List<TableGraph> tables) {
+        for (TableGraph table : tables) {
+            Box bounds = table.bounds();
+            if (bounds == null || !fragment.belongsTo(bounds)) {
+                continue;
+            }
+            for (TableCell cell : table.getMergeRectangles()) {
+                if (fragment.belongsTo(cell.bounds())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static Map<Integer, List<TextFragment>> byOrientation(List<TextFragment> fragments) {

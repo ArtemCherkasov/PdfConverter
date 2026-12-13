@@ -10,6 +10,7 @@ import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.graphics.PDXObject;
+import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.util.Matrix;
 
@@ -62,6 +63,10 @@ public final class PdfBoxImageExtractor {
                 PDXObject xObject = getResources().getXObject(name);
                 if (xObject instanceof PDImageXObject image) {
                     addImage(image);
+                } else if (xObject instanceof PDFormXObject form) {
+                    // Картинки (водяные знаки и логотипы) часто лежат внутри форм:
+                    // без явного showForm вложенное содержимое не обходится.
+                    showForm(form);
                 }
             }
             super.processOperator(operator, operands);

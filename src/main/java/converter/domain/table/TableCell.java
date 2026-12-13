@@ -60,6 +60,22 @@ public final class TableCell {
     public int getXMerge() { return xMerge; }
     public int getYMerge() { return yMerge; }
 
+    /** Строка текста с габаритами в исходном PDF или {@code null}. */
+    public converter.domain.text.TextLine textLineAt(int index) {
+        return text.lineAt(index);
+    }
+
+    /** Ширина строки текста в исходном PDF или {@code 0}, если она неизвестна. */
+    public float textWidthAt(int index) {
+        converter.domain.text.TextLine line = text.lineAt(index);
+        if (line == null) {
+            return 0f;
+        }
+        return text.orientation() == 90 || text.orientation() == 270
+                ? line.bottom() - line.top()
+                : line.right() - line.left();
+    }
+
     /** Строки текста ячейки в порядке чтения; пустой список — текста нет. */
     public List<String> getText() { return text.lines(); }
 

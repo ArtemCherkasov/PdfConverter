@@ -50,9 +50,10 @@ public final class DefaultTextBinder implements TextBinder {
         float[] text = TextLines.bounds(inside);
         cell.applyText(new CellText(
                 lines.stream().map(TextLine::text).toList(),
+                lines,
                 orientation,
                 style,
-                horizontalAlignment(cellBounds, text, style.fontSize()),
+                horizontalAlignment(cellBounds, lines, style.fontSize()),
                 verticalAlignment(cellBounds, text, style.fontSize())));
     }
 
@@ -85,15 +86,49 @@ public final class DefaultTextBinder implements TextBinder {
         return best;
     }
 
-    private static TextAlignment horizontalAlignment(Box cell, float[] text, float fontSize) {
-        float width = cell.width();
-        float leftGap = text[0] - cell.left();
-        float rightGap = cell.right() - text[2];
-        float tolerance = Math.max(width * ALIGN_TOLERANCE, fontSize * 0.5f);
-        if (Math.abs(leftGap - rightGap) <= tolerance) {
-            return TextAlignment.CENTER;
+    /**
+     * Выравнивание по строкам ячейки, а не по общему габариту: у абзаца во всю
+     * ширину левый и правый отступы одинаковы, и по габариту он ошибочно
+     * считался бы центрированным. Левое/правое выравнивание видно по тому, что
+     * большинство строк начинается (или заканчивается) в одной точке.
+     */
+    private static TextAlignment horizontalAlignment(Box cell, List<TextLine> lines,
+                                                     float fontSize) {
+        if (lines.size() <= 1) {
+            TextLine line = lines.get(0);
+            float leftGap = line.left() - cell.left();
+            float rightGap = cell.right() - line.right();
+            float tolerance = Math.max(0.75f, fontSize * 0.15f);
+            if (Math.abs(leftGap - rightGap) <= tolerance) {
+                return TextAlignment.CENTER;
+            }
+            return leftGap > rightGap ? TextAlignment.RIGHT : TextAlignment.LEFT;
         }
-        return leftGap > rightGap ? TextAlignment.RIGHT : TextAlignment.LEFT;
+        float minLeft = Float.MAX_VALUE;
+        float maxRight = -Float.MAX_VALUE;
+        for (TextLine line : lines) {
+            minLeft = Math.min(minLeft, line.left());
+            maxRight = Math.max(maxRight, line.right());
+        }
+        float tolerance = Math.max(1f, fontSize * 0.5f);
+        int leftLines = 0;
+        int rightLines = 0;
+        for (TextLine line : lines) {
+            if (Math.abs(line.left() - minLeft) <= tolerance) {
+                leftLines++;
+            }
+            if (Math.abs(line.right() - maxRight) <= tolerance) {
+                rightLines++;
+            }
+        }
+        int count = lines.size();
+        if (leftLines * 2 >= count && leftLines >= rightLines) {
+            return TextAlignment.LEFT;
+        }
+        if (rightLines * 2 >= count) {
+            return TextAlignment.RIGHT;
+        }
+        return TextAlignment.CENTER;
     }
 
     private static VerticalAlignment verticalAlignment(Box cell, float[] text, float fontSize) {

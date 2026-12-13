@@ -6,7 +6,9 @@ import converter.domain.table.CellBorders;
 import converter.domain.table.Edge;
 import converter.domain.table.TableCell;
 import converter.domain.table.TableGraph;
+import org.apache.poi.xwpf.usermodel.LineSpacingRule;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
+import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.apache.poi.xwpf.usermodel.XWPFTableRow;
@@ -15,7 +17,9 @@ import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTDecimalNumber;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTHeight;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTRow;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblBorders;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblCellMar;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblGrid;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblLayoutType;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblPPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblWidth;
@@ -25,6 +29,7 @@ import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTVMerge;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STHAnchor;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STHeightRule;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STMerge;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblLayoutType;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblWidth;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STVAnchor;
 
@@ -61,15 +66,21 @@ final class DocxTableRenderer {
         int rows = Math.max(1, Math.max(blockRows, ys.size() - 1));
         int cols = Math.max(1, Math.max(blockCols, xs.size() - 1));
 
+        int[] columnWidths = columnWidths(xs, cols, DocxUnits.TABLE_WIDTH_TWIPS);
         XWPFTable table = document.createTable(rows, cols);
-        applyTableLayout(table, graph, rows, cols, xs, ys);
+        applyTableLayout(table, graph, rows, xs, ys, columnWidths);
+        applyCellWidths(table, blocks, columnWidths, rows, cols);
 
         // Пустые абзацы надо проставить до удаления ячеек: после removeTc списки POI устаревают.
+        // Минимальная высота абзаца не даёт пустой ячейке задавать высоту строки.
         for (XWPFTableRow row : table.getRows()) {
             for (XWPFTableCell cell : row.getTableCells()) {
-                if (cell.getCTTc().sizeOfPArray() == 0) {
-                    cell.getCTTc().addNewP();
-                }
+                XWPFParagraph paragraph = cell.getParagraphs().isEmpty()
+                        ? cell.addParagraph()
+                        : cell.getParagraphs().get(0);
+                paragraph.setSpacingBefore(0);
+                paragraph.setSpacingAfter(0);
+                paragraph.setSpacingBetween(DocxUnits.MIN_LINE_HEIGHT, LineSpacingRule.EXACT);
             }
         }
 
@@ -168,24 +179,20 @@ final class DocxTableRenderer {
     }
 
     /** Размеры таблицы и её абсолютное положение по координатам PDF. */
-    private static void applyTableLayout(XWPFTable table, TableGraph graph, int rows, int cols,
-                                         List<Float> xs, List<Float> ys) {
+    private static void applyTableLayout(XWPFTable table, TableGraph graph, int rows,
+                                         List<Float> xs, List<Float> ys, int[] columnWidths) {
         CTTblPr properties = table.getCTTbl().getTblPr();
 
         Box bounds = graph.bounds();
 
-        int tableWidth = xs.size() >= 2
-                ? Math.max(1, DocxUnits.toTwips(xs.get(xs.size() - 1) - xs.get(0)))
-                : DocxUnits.TABLE_WIDTH_TWIPS;
+        int tableWidth = 0;
+        for (int columnWidth : columnWidths) {
+            tableWidth += columnWidth;
+        }
 
         CTTblWidth width = properties.isSetTblW() ? properties.getTblW() : properties.addNewTblW();
-        if (xs.size() >= 2) {
-            width.setType(STTblWidth.DXA);
-            width.setW(BigInteger.valueOf(tableWidth));
-        } else {
-            width.setType(STTblWidth.PCT);
-            width.setW(BigInteger.valueOf(DocxUnits.TABLE_WIDTH_PERCENT));
-        }
+        width.setType(STTblWidth.DXA);
+        width.setW(BigInteger.valueOf(Math.max(1, tableWidth)));
 
         // Абсолютное положение: таблица привязана к странице, как в PDF.
         CTTblPPr position = properties.isSetTblpPr()
@@ -203,7 +210,6 @@ final class DocxTableRenderer {
         while (grid.sizeOfGridColArray() > 0) {
             grid.removeGridCol(0);
         }
-        int[] columnWidths = columnWidths(xs, cols, tableWidth);
         for (int columnWidth : columnWidths) {
             grid.addNewGridCol().setW(BigInteger.valueOf(columnWidth));
         }
@@ -222,6 +228,72 @@ final class DocxTableRenderer {
         DocxStyleMapper.setNilBorder(borders.addNewRight());
         DocxStyleMapper.setNilBorder(borders.addNewInsideH());
         DocxStyleMapper.setNilBorder(borders.addNewInsideV());
+
+        // Фиксированный layout обязателен: иначе Word пересчитывает ширины колонок
+        // по содержимому и сетка перестаёт совпадать с PDF.
+        CTTblLayoutType layout = properties.isSetTblLayout()
+                ? properties.getTblLayout()
+                : properties.addNewTblLayout();
+        layout.setType(STTblLayoutType.FIXED);
+
+        // Нулевые поля ячеек: отступ текста задаётся абзацем. Поля ячейки
+        // уменьшают полезную ширину узких колонок, и Word расширяет их,
+        // сдвигая всю сетку относительно PDF.
+        CTTblCellMar margins = properties.isSetTblCellMar()
+                ? properties.getTblCellMar()
+                : properties.addNewTblCellMar();
+        setTableMargin(margins.isSetTop() ? margins.getTop() : margins.addNewTop(), 0);
+        setTableMargin(margins.isSetLeft() ? margins.getLeft() : margins.addNewLeft(), 0);
+        setTableMargin(margins.isSetBottom() ? margins.getBottom() : margins.addNewBottom(), 0);
+        setTableMargin(margins.isSetRight() ? margins.getRight() : margins.addNewRight(), 0);
+    }
+
+    private static void setTableMargin(CTTblWidth margin, int twips) {
+        margin.setType(STTblWidth.DXA);
+        margin.setW(BigInteger.valueOf(twips));
+    }
+
+    /**
+     * Ширина каждой ячейки в twips: для объединённого блока — сумма его колонок,
+     * для остальных — ширина одной колонки сетки. Сумма ширин в строке равна tblW.
+     */
+    private static void applyCellWidths(XWPFTable table, List<TableCell> blocks,
+                                        int[] columnWidths, int rows, int cols) {
+        int[][] widths = new int[rows][cols];
+        for (int r = 0; r < rows; r++) {
+            System.arraycopy(columnWidths, 0, widths[r], 0, cols);
+        }
+        for (TableCell block : blocks) {
+            int firstCol = Math.max(0, block.getCol());
+            int lastCol = Math.min(cols, block.getCol() + block.getXMerge() + 1);
+            int firstRow = Math.max(0, block.getRow());
+            int lastRow = Math.min(rows, block.getRow() + block.getYMerge() + 1);
+            if (firstCol >= lastCol) {
+                continue;
+            }
+            int spanWidth = 0;
+            for (int c = firstCol; c < lastCol; c++) {
+                spanWidth += columnWidths[c];
+            }
+            for (int r = firstRow; r < lastRow; r++) {
+                for (int c = firstCol; c < lastCol; c++) {
+                    widths[r][c] = spanWidth;
+                }
+            }
+        }
+        for (int r = 0; r < rows; r++) {
+            for (int c = 0; c < cols; c++) {
+                setCellWidth(table.getRow(r).getCell(c), widths[r][c]);
+            }
+        }
+    }
+
+    private static void setCellWidth(XWPFTableCell cell, int twips) {
+        CTTc tc = cell.getCTTc();
+        CTTcPr properties = tc.isSetTcPr() ? tc.getTcPr() : tc.addNewTcPr();
+        CTTblWidth width = properties.isSetTcW() ? properties.getTcW() : properties.addNewTcW();
+        width.setType(STTblWidth.DXA);
+        width.setW(BigInteger.valueOf(Math.max(1, twips)));
     }
 
     private static int[] columnWidths(List<Float> xs, int cols, int tableWidth) {
@@ -239,7 +311,7 @@ final class DocxTableRenderer {
         return widths;
     }
 
-    /** Точные высоты строк: таблица не разъезжается и не переносится на новую страницу. */
+    /** Высоты строк ровно по PDF-сетке: рост строки сдвинул бы всю страницу. */
     private static void applyRowHeights(XWPFTable table, List<Float> ys, int rows) {
         if (ys.size() != rows + 1) {
             return;
@@ -253,6 +325,9 @@ final class DocxTableRenderer {
                     : properties.addNewTrHeight();
             trHeight.setHRule(STHeightRule.EXACT);
             trHeight.setVal(BigInteger.valueOf(DocxUnits.toTwips(points)));
+            if (properties.sizeOfCantSplitArray() == 0) {
+                properties.addNewCantSplit();
+            }
         }
     }
 

@@ -31,6 +31,17 @@ class DefaultTextBlockBuilderTest {
     }
 
     @Test
+    void keepsTextInTableAreaWithoutCellsAsFreeText() {
+        // Справа снизу в таблице нет ячеек (нет линий), но текст там есть.
+        List<TextBlock> blocks = builder.build(0, List.of(
+                chunk("cell", 2, 2, 8, 6, 0),
+                chunk("borderless", 12, 14, 19, 18, 0)), List.of(partialTable()));
+
+        assertEquals(1, blocks.size());
+        assertEquals(List.of("borderless"), blocks.get(0).getText());
+    }
+
+    @Test
     void groupsLinesOfOneParagraphIntoBlock() {
         List<TextBlock> blocks = builder.build(0, List.of(
                 chunk("Hello", 10, 10, 40, 18, 0),
@@ -104,6 +115,18 @@ class DefaultTextBlockBuilderTest {
     private static TextFragment chunk(String text, float left, float top, float right, float bottom,
                                       int orientation, TextStyle style) {
         return new TextFragment(text, orientation, left, top, right, bottom, style);
+    }
+
+    /** Таблица, у которой правая нижняя область не покрыта ячейками. */
+    static TableGraph partialTable() {
+        TableGraph graph = new TableGraph();
+        graph.addEdge(0, 0, 20, 0);
+        graph.addEdge(0, 10, 10, 10);
+        graph.addEdge(0, 20, 10, 20);
+        graph.addEdge(0, 0, 0, 20);
+        graph.addEdge(10, 0, 10, 20);
+        graph.prepare();
+        return graph;
     }
 
     /** Таблица 2×2 в координатах 0..20. */
