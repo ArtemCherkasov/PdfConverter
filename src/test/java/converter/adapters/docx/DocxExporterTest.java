@@ -5,6 +5,7 @@ import converter.domain.geometry.PageGeometry;
 import converter.domain.image.PageImage;
 import converter.domain.page.DocumentContent;
 import converter.domain.table.TableGraph;
+import converter.domain.text.Numbering;
 import converter.domain.text.TextAlignment;
 import converter.domain.text.TextBlock;
 import converter.domain.text.TextFragment;
@@ -237,6 +238,50 @@ class DocxExporterTest {
         assertEquals(1, paragraph.getCTP().sizeOfHyperlinkArray());
         XWPFHyperlinkRun run = (XWPFHyperlinkRun) paragraph.getIRuns().get(0);
         assertEquals("mailto:test@test.ru", run.getHyperlink(document).getURL());
+    }
+
+    @Test
+    void writesHeaderAndFooterFromPageDecor() throws IOException {
+        TextStyle style = TextStyle.DEFAULT;
+        TextBlock header = new TextBlock(0, 0, 0, 200, 10, 0, List.of(
+                new TextLine("-*- Demonstration Powered by HP Exstream 12/02/2026, "
+                        + "Version 9.0.105 64-bit (DBCS) -*-", style, 0, 0, 0, 200, 10)), style);
+        TextBlock footer = new TextBlock(0, 0, 820, 200, 830, 0, List.of(
+                new TextLine("Страница 1 из 4", style, 0, 0, 820, 200, 830)), style);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(List.of(new PageGeometry(595, 842)),
+                List.of(), List.of(header, footer), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        assertEquals(1, document.getHeaderList().size());
+        assertEquals(1, document.getFooterList().size());
+        assertTrue(document.getHeaderList().get(0).getText().contains("Demonstration"));
+        assertTrue(document.getFooterList().get(0).getText().contains("Страница 1 из 4"));
+        assertTrue(document.getParagraphs().stream()
+                .noneMatch(paragraph -> paragraph.getText().contains("Demonstration")));
+    }
+
+    @Test
+    void writesNumberedBlockAsNumPr() throws IOException {
+        TextStyle style = TextStyle.DEFAULT;
+        TextBlock block = new TextBlock(0, 10, 20, 120, 30, 0, List.of(
+                new TextLine("Договор страхования", style, 0, 10, 20, 120, 30,
+                        List.of(new TextSegment("Договор страхования", 10, 20, 120, 30)),
+                        Numbering.decimal(List.of(4, 1)))), style);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(List.of(new PageGeometry(595, 842)),
+                List.of(), List.of(block), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        XWPFParagraph paragraph = paragraph(document, "Договор страхования");
+        assertNotNull(paragraph.getCTP().getPPr());
+        assertNotNull(paragraph.getCTP().getPPr().getNumPr());
+        assertEquals(1, paragraph.getCTP().getPPr().getNumPr().getIlvl().getVal().intValue());
+        assertNotNull(document.getNumbering());
+        assertNotNull(document.getNumbering()
+                .getNum(paragraph.getCTP().getPPr().getNumPr().getNumId().getVal()));
     }
 
     @Test

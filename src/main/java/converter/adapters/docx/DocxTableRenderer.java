@@ -46,7 +46,7 @@ final class DocxTableRenderer {
     }
 
     /** Добавляет плавающую таблицу на текущую страницу документа. */
-    static void addTable(XWPFDocument document, TableGraph graph) {
+    static void addTable(XWPFDocument document, TableGraph graph, DocxNumbering numbering) {
         List<TableCell> blocks = graph.getMergeRectangles();
         if (blocks.isEmpty()) {
             return;
@@ -126,7 +126,8 @@ final class DocxTableRenderer {
 
         // Текст и выравнивание — до удаления ячеек, пока индексы колонок исходные.
         for (TableCell block : blocks) {
-            DocxTextRenderer.fillCell(table.getRow(block.getRow()).getCell(block.getCol()), block);
+            DocxTextRenderer.fillCell(table.getRow(block.getRow()).getCell(block.getCol()),
+                    block, numbering);
             // Рамки ставим на каждую строку блока: у вертикально объединённых
             // ячеек CONTINUE-строки иначе остаются без боковых границ.
             applyBlockBorders(table, block);

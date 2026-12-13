@@ -8,6 +8,7 @@ import converter.domain.text.TextBlock;
 import converter.domain.text.TextFragment;
 import converter.domain.text.TextLine;
 import converter.domain.text.TextLines;
+import converter.domain.text.TextNumbering;
 import converter.domain.text.TextSegment;
 import converter.port.text.TextBlockBuilder;
 
@@ -40,6 +41,9 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
     private static final float NARROW_LINE_RATIO = 0.5f;
     /** Минимум строк в колонке: иначе это не колонка, а случайный узкий коридор. */
     private static final int MIN_BAND_LINES = 3;
+    /** Минимальная ширина локальной колонки и коридора между ними, в пунктах. */
+    private static final float MIN_LOCAL_BAND_WIDTH = 20f;
+    private static final float MIN_LOCAL_GUTTER_WIDTH = 6f;
     /** Нумерованный заголовок: «3.3.2.1.», «1.2.» и т.п. */
     private static final Pattern NUMBERED_HEADING = Pattern.compile("^\\d+(\\.\\d+)+\\.?\\s");
     /** Минимум букв, чтобы «кричащий» заголовок не ловил односимвольные обозначения. */
@@ -118,18 +122,81 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
     }
 
     /**
-     * Абзацы страницы с учётом колонок. Строки режутся на части по пустым
-     * вертикальным коридорам: текст соседних колонок не склеивается в одну
-     * строку, а блоки выдаются последовательно — вся колонка, затем следующая.
-     * Если коридоры найдены случайно (в колонке меньше {@link #MIN_BAND_LINES}
-     * строк), страница читается как один поток.
+     * Абзацы страницы с учётом колонок. Сначала пробуем колонки на всю страницу
+     * (длинные многоколоночные страницы «Правил»). Если их нет, страница режется
+     * по большим разрывам Y на группы, и внутри каждой группы ищутся свои
+     * колонки — так читаются локальные блоки вроде «КОНТАКТЫ» на несколько
+     * колонок в подвале страницы.
      */
     private static List<BlockDraft> bandDrafts(List<TextLine> lines, List<TextFragment> fragments) {
-        List<float[]> bands = columnBands(fragments);
-        if (bands.isEmpty()) {
-            return drafts(lines, 0);
+        List<float[]> pageBands = columnBands(fragments);
+        if (pageBands.size() > 1) {
+            List<BlockDraft> pageDrafts = bandDrafts(lines, pageBands, MIN_BAND_LINES);
+            if (pageDrafts != null) {
+                return pageDrafts;
+            }
         }
 
+        List<BlockDraft> drafts = new ArrayList<>();
+        for (List<TextLine> group : verticalGroups(lines)) {
+            List<TextFragment> groupFragments = fragmentsIn(group, fragments);
+            List<float[]> localBands = strictBands(groupFragments);
+            List<BlockDraft> localDrafts = localBands.size() > 2
+                    ? localBandDrafts(groupFragments, localBands)
+                    : null;
+            drafts.addAll(localDrafts != null ? localDrafts : drafts(group, 0));
+        }
+        return drafts;
+    }
+
+    /**
+     * Абзацы локальных колонок: фрагменты группы раскладываются по полосам и
+     * каждая полоса собирается в строки заново (сегменты уже строки слишком
+     * крупны для узких колонок). {@code null}, если полоса пустая.
+     */
+    private static List<BlockDraft> localBandDrafts(List<TextFragment> fragments,
+                                                    List<float[]> bands) {
+        List<List<TextFragment>> byBand = new ArrayList<>(bands.size());
+        for (int i = 0; i < bands.size(); i++) {
+            byBand.add(new ArrayList<>());
+        }
+        for (TextFragment fragment : fragments) {
+            float center = (fragment.left() + fragment.right()) / 2f;
+            byBand.get(nearestFragmentBand(bands, center)).add(fragment);
+        }
+        List<BlockDraft> drafts = new ArrayList<>();
+        for (List<TextFragment> band : byBand) {
+            if (band.isEmpty()) {
+                return null;
+            }
+            drafts.addAll(drafts(TextLines.group(band, 0), 0));
+        }
+        return drafts;
+    }
+
+    /** Ближайшая полоса к точке. */
+    private static int nearestFragmentBand(List<float[]> bands, float point) {
+        int best = 0;
+        float bestDistance = Float.MAX_VALUE;
+        for (int i = 0; i < bands.size(); i++) {
+            float[] band = bands.get(i);
+            float distance = point < band[0] ? band[0] - point
+                    : point > band[1] ? point - band[1] : 0f;
+            if (distance < bestDistance) {
+                best = i;
+                bestDistance = distance;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Абзацы по заданным полосам: сегменты каждой строки расходятся по своим
+     * колонкам, блоки идут полоса за полосой. {@code null}, если полосы
+     * оказались случайными (в полосе меньше {@code minLines} строк).
+     */
+    private static List<BlockDraft> bandDrafts(List<TextLine> lines, List<float[]> bands,
+                                               int minLines) {
         List<List<TextLine>> byBand = new ArrayList<>(bands.size());
         for (int i = 0; i < bands.size(); i++) {
             byBand.add(new ArrayList<>());
@@ -156,11 +223,11 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
             }
         }
         if (nonEmpty.size() < 2) {
-            return drafts(lines, 0);
+            return null;
         }
         for (List<TextLine> band : nonEmpty) {
-            if (band.size() < MIN_BAND_LINES) {
-                return drafts(lines, 0);
+            if (band.size() < minLines) {
+                return null;
             }
         }
 
@@ -169,6 +236,100 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
             drafts.addAll(drafts(band, 0));
         }
         return drafts;
+    }
+
+    /** Группы строк между большими разрывами Y (аналог Y-cut). */
+    private static List<List<TextLine>> verticalGroups(List<TextLine> lines) {
+        List<List<TextLine>> groups = new ArrayList<>();
+        List<TextLine> current = new ArrayList<>();
+        for (TextLine line : lines) {
+            if (!current.isEmpty()
+                    && isVerticalCut(current.get(current.size() - 1), line)) {
+                groups.add(current);
+                current = new ArrayList<>();
+            }
+            current.add(line);
+        }
+        if (!current.isEmpty()) {
+            groups.add(current);
+        }
+        return groups;
+    }
+
+    /** Разрыв больше двух высот строк — граница логических блоков страницы. */
+    private static boolean isVerticalCut(TextLine previous, TextLine current) {
+        float height = Math.max(previous.thickness(), current.thickness());
+        return height > 0 && current.top() - previous.bottom() > 2f * height;
+    }
+
+    /** Фрагменты, попавшие в вертикальный диапазон группы строк. */
+    private static List<TextFragment> fragmentsIn(List<TextLine> group,
+                                                  List<TextFragment> fragments) {
+        float top = Float.MAX_VALUE;
+        float bottom = -Float.MAX_VALUE;
+        for (TextLine line : group) {
+            top = Math.min(top, line.top());
+            bottom = Math.max(bottom, line.bottom());
+        }
+        List<TextFragment> inside = new ArrayList<>();
+        for (TextFragment fragment : fragments) {
+            float center = (fragment.top() + fragment.bottom()) / 2f;
+            if (center >= top && center <= bottom) {
+                inside.add(fragment);
+            }
+        }
+        return inside;
+    }
+
+    /**
+     * Локальные колонки группы: коридоры, которые не пересекает ни один
+     * фрагмент. Порог строгий (полное отсутствие текста), чтобы неровные концы
+     * строк одноколоночного текста не делили абзац на «колонки».
+     */
+    private static List<float[]> strictBands(List<TextFragment> fragments) {
+        if (fragments.size() < 4) {
+            return List.of();
+        }
+        float min = Float.MAX_VALUE;
+        float max = -Float.MAX_VALUE;
+        for (TextFragment fragment : fragments) {
+            min = Math.min(min, fragment.left());
+            max = Math.max(max, fragment.right());
+        }
+        if (max - min < MIN_LOCAL_BAND_WIDTH) {
+            return List.of();
+        }
+        int size = (int) Math.ceil(max - min) + 1;
+        boolean[] covered = new boolean[size];
+        for (TextFragment fragment : fragments) {
+            int from = Math.max(0, (int) Math.floor(fragment.left() - min));
+            int to = Math.min(size, (int) Math.ceil(fragment.right() - min));
+            for (int i = from; i < to; i++) {
+                covered[i] = true;
+            }
+        }
+        List<float[]> gutters = new ArrayList<>();
+        int runStart = -1;
+        for (int i = 0; i < size; i++) {
+            if (!covered[i] && runStart < 0) {
+                runStart = i;
+            } else if (covered[i] && runStart >= 0) {
+                addLocalGutter(gutters, min, runStart, i, size);
+                runStart = -1;
+            }
+        }
+        if (runStart >= 0) {
+            addLocalGutter(gutters, min, runStart, size, size);
+        }
+        return bandsFromGutters(min, max, gutters);
+    }
+
+    private static void addLocalGutter(List<float[]> gutters, float min, int from, int to, int size) {
+        // Коридоры у самого края контента — это поля, а не границы колонок.
+        if (from == 0 || to >= size || to - from < MIN_LOCAL_GUTTER_WIDTH) {
+            return;
+        }
+        gutters.add(new float[]{min + from, min + to});
     }
 
     /** Колонки страницы: интервалы {@code {left, right}} между пустыми коридорами. */
@@ -183,6 +344,10 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
             min = Math.min(min, fragment.left());
             max = Math.max(max, fragment.right());
         }
+        return bandsFromGutters(min, max, gutters);
+    }
+
+    private static List<float[]> bandsFromGutters(float min, float max, List<float[]> gutters) {
         List<float[]> bands = new ArrayList<>();
         float start = min;
         for (float[] gutter : gutters) {
@@ -234,7 +399,8 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
             text.append(segment.text());
         }
         return new TextLine(text.toString(), line.style(), line.orientation(),
-                left, top, right, bottom, segments);
+                left, top, right, bottom, segments,
+                line.segments().get(0) == segments.get(0) ? line.numbering() : null);
     }
 
     /** Абзацы одного потока строк в порядке чтения (сверху вниз вдоль направления). */
@@ -248,15 +414,25 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
         for (TextLine line : lines) {
             if (!current.isEmpty()
                     && !sameBlock(current.get(current.size() - 1), line, orientation, narrowLimit)) {
-                drafts.add(new BlockDraft(current, orientation));
+                drafts.add(draft(current, orientation));
                 current = new ArrayList<>();
             }
             current.add(line);
         }
         if (!current.isEmpty()) {
-            drafts.add(new BlockDraft(current, orientation));
+            drafts.add(draft(current, orientation));
         }
         return drafts;
+    }
+
+    /**
+     * Черновик абзаца: маркер списка или номер пункта снимаются с первой
+     * строки и сохраняются в её нумерации для DOCX.
+     */
+    private static BlockDraft draft(List<TextLine> lines, int orientation) {
+        List<TextLine> prepared = new ArrayList<>(lines);
+        prepared.set(0, TextNumbering.detect(prepared.get(0)));
+        return new BlockDraft(prepared, orientation);
     }
 
     /** Порог «узкой» строки — половина медианной длины строки потока; 0 — не применяем. */
@@ -439,7 +615,7 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
                     segment.right(), segment.bottom(), alignment, segment.link()));
         }
         return new TextLine(line.text(), line.style(), line.orientation(),
-                line.left(), line.top(), line.right(), line.bottom(), segments);
+                line.left(), line.top(), line.right(), line.bottom(), segments, line.numbering());
     }
 
     /** Черновик абзаца до определения выравнивания. */

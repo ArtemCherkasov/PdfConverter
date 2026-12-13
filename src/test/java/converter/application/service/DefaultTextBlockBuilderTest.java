@@ -1,6 +1,7 @@
 package converter.application.service;
 
 import converter.domain.table.TableGraph;
+import converter.domain.text.Numbering;
 import converter.domain.text.TextAlignment;
 import converter.domain.text.TextBlock;
 import converter.domain.text.TextFragment;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DefaultTextBlockBuilderTest {
@@ -147,7 +149,40 @@ class DefaultTextBlockBuilderTest {
 
         assertEquals(2, blocks.size());
         assertEquals(List.of("Введение"), blocks.get(0).getText());
-        assertEquals(List.of("3.3.2.1. Пожар", "Тело абзаца"), blocks.get(1).getText());
+        assertEquals(List.of("Пожар", "Тело абзаца"), blocks.get(1).getText());
+        Numbering numbering = blocks.get(1).getLines().get(0).numbering();
+        assertNotNull(numbering);
+        assertEquals(List.of(3, 3, 2, 1), numbering.values());
+    }
+
+    @Test
+    void stripsBulletMarkerIntoNumbering() {
+        List<TextBlock> blocks = builder.build(0, List.of(
+                chunk("■ Первый пункт списка", 10, 10, 150, 18, 0)), List.of());
+
+        assertEquals(1, blocks.size());
+        assertEquals(List.of("Первый пункт списка"), blocks.get(0).getText());
+        Numbering numbering = blocks.get(0).getLines().get(0).numbering();
+        assertNotNull(numbering);
+        assertTrue(numbering.bullet());
+    }
+
+    @Test
+    void readsSmallLocalColumnsInOrder() {
+        // Локальный блок в подвале страницы в четыре колонки: как «КОНТАКТЫ».
+        List<TextBlock> blocks = builder.build(0, List.of(
+                chunk("0530", 10, 100, 40, 108, 0),
+                chunk("текст1", 10, 112, 80, 120, 0),
+                chunk("8 (495)", 100, 100, 140, 108, 0),
+                chunk("текст2", 100, 112, 140, 120, 0),
+                chunk("КОНТАКТЫ", 160, 90, 200, 98, 0),
+                chunk("8 (800)", 160, 100, 200, 108, 0),
+                chunk("текст3", 160, 112, 200, 120, 0),
+                chunk("www", 220, 100, 250, 108, 0)), List.of());
+
+        List<String> text = blocks.stream().flatMap(block -> block.getText().stream()).toList();
+        assertEquals(List.of("0530", "текст1", "8 (495)", "текст2",
+                "КОНТАКТЫ", "8 (800)", "текст3", "www"), text);
     }
 
     @Test

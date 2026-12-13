@@ -1,6 +1,7 @@
 package converter.adapters.docx;
 
 import converter.domain.table.TableCell;
+import converter.domain.text.Numbering;
 import converter.domain.text.TextAlignment;
 import converter.domain.text.TextBlock;
 import converter.domain.text.TextLine;
@@ -51,20 +52,23 @@ final class DocxTextRenderer {
      * Право-выровненные колонки получают ширину рамки, равную их области в PDF,
      * чтобы сумма держалась за правый край даже при отличиях метрик шрифта.
      */
-    static void addTextBlock(XWPFDocument document, TextBlock block) {
+    static void addTextBlock(XWPFDocument document, TextBlock block, DocxNumbering numbering) {
         for (TextLine line : block.getLines()) {
             TextStyle style = line.style() == null ? TextStyle.DEFAULT : line.style();
             List<TextSegment> segments = line.segments().isEmpty()
                     ? List.of(new TextSegment(line.text(), line.left(), line.top(),
                             line.right(), line.bottom(), TextAlignment.LEFT))
                     : line.segments();
+            Numbering item = line.numbering();
             for (TextSegment segment : segments) {
-                addTextSegment(document, segment, style);
+                addTextSegment(document, segment, style, item, numbering);
+                item = null;
             }
         }
     }
 
-    private static void addTextSegment(XWPFDocument document, TextSegment segment, TextStyle style) {
+    private static void addTextSegment(XWPFDocument document, TextSegment segment, TextStyle style,
+                                       Numbering item, DocxNumbering numbering) {
         XWPFParagraph paragraph = document.createParagraph();
         paragraph.setSpacingBefore(0);
         paragraph.setSpacingAfter(0);
@@ -72,8 +76,11 @@ final class DocxTextRenderer {
         paragraph.setIndentationLeft(0);
         paragraph.setAlignment(DocxStyleMapper.alignment(segment.alignment()));
 
-        addText(paragraph, segment.text(), style, segment.right() - segment.left(),
-                segment.link());
+        addText(paragraph, segment.text(), style,
+                item == null ? segment.right() - segment.left() : 0f, segment.link());
+        if (item != null && numbering != null) {
+            numbering.apply(paragraph, item);
+        }
 
         var paragraphProperties = paragraph.getCTP().isSetPPr()
                 ? paragraph.getCTP().getPPr()
@@ -117,7 +124,7 @@ final class DocxTextRenderer {
     }
 
     /** Переносит строки текста, начертание, поворот и выравнивание в ячейку DOCX. */
-    static void fillCell(XWPFTableCell cell, TableCell block) {
+    static void fillCell(XWPFTableCell cell, TableCell block, DocxNumbering numbering) {
         cell.setVerticalAlignment(DocxStyleMapper.verticalAlignment(block.getVerticalAlignment()));
 
         TextStyle style = block.getTextStyle() == null ? TextStyle.DEFAULT : block.getTextStyle();
@@ -156,6 +163,7 @@ final class DocxTextRenderer {
             spacing.setLineRule(STLineSpacingRule.AUTO);
             paragraph.setAlignment(alignment);
             TextLine line = block.textLineAt(i);
+            Numbering item = line == null ? null : line.numbering();
             if (line != null && block.getTextOrientation() == 0
                     && (line.segments().size() > 1 || hasLink(line))) {
                 paragraph.setAlignment(ParagraphAlignment.LEFT);
@@ -163,7 +171,11 @@ final class DocxTextRenderer {
                 addSegmentedText(paragraph, line, style, block.bounds().left());
             } else {
                 applyIndents(paragraph, block, line);
-                addText(paragraph, lines.get(i), style, block.textWidthAt(i));
+                addText(paragraph, lines.get(i), style,
+                        item == null ? block.textWidthAt(i) : 0f);
+            }
+            if (item != null && numbering != null) {
+                numbering.apply(paragraph, item);
             }
         }
     }

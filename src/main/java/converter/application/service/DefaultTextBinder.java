@@ -8,6 +8,7 @@ import converter.domain.text.TextAlignment;
 import converter.domain.text.TextFragment;
 import converter.domain.text.TextLine;
 import converter.domain.text.TextLines;
+import converter.domain.text.TextNumbering;
 import converter.domain.text.TextStyle;
 import converter.domain.text.VerticalAlignment;
 import converter.port.table.TextBinder;
@@ -40,7 +41,10 @@ public final class DefaultTextBinder implements TextBinder {
             return;
         }
         int orientation = dominantOrientation(inside);
-        List<TextLine> lines = TextLines.group(inside, orientation);
+        List<TextLine> lines = new ArrayList<>();
+        for (TextLine line : TextLines.group(inside, orientation)) {
+            lines.add(TextNumbering.detect(line));
+        }
         if (lines.isEmpty()) {
             return;
         }

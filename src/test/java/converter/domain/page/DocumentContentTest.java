@@ -95,6 +95,23 @@ class DocumentContentTest {
         assertEquals(List.of(later), document.pages().get(1).tables());
     }
 
+    @Test
+    void movesFooterLinesToPageDecor() {
+        TextBlock block = new TextBlock(0, 0, 0, 100, 30, 0, List.of(
+                new TextLine("Основной текст", TextStyle.DEFAULT, 0, 0, 0, 100, 10),
+                new TextLine("Страница 2 из 4", TextStyle.DEFAULT, 0, 0, 20, 100, 30)),
+                TextStyle.DEFAULT);
+
+        DocumentContent document = DocumentContent.fromFlat(
+                SOURCE, List.of(), List.of(), List.of(block), List.of());
+
+        PageContent page = document.pages().get(0);
+        assertEquals(List.of("Основной текст"), page.textBlocks().get(0).getText());
+        assertEquals(1, page.decor().footer().size());
+        assertEquals(List.of("Страница 2 из 4"), page.decor().footer().get(0).getText());
+        assertEquals(List.of("Основной текст"), document.textBlocks().get(0).getText());
+    }
+
     private static TextBlock block(int page) {
         TextStyle style = TextStyle.DEFAULT;
         return new TextBlock(page, 0, 0, 10, 10, 0,
