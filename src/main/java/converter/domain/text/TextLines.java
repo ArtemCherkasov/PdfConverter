@@ -371,7 +371,47 @@ public final class TextLines {
         }
         float[] bounds = bounds(chunks);
         segments.add(new TextSegment(text, bounds[0], bounds[1], bounds[2], bounds[3],
-                TextAlignment.LEFT, link(chunks)));
+                TextAlignment.LEFT, link(chunks), spans(chunks, orientation)));
+    }
+
+    /**
+     * Разбиение текста сегмента на участки с одинаковым начертанием: внутри
+     * строки могут встретиться курсивные/жирные слова и слова другого кегля.
+     */
+    private static List<TextSpan> spans(List<TextFragment> chunks, int orientation) {
+        List<TextSpan> spans = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        TextStyle currentStyle = null;
+        TextFragment previous = null;
+        for (TextFragment chunk : chunks) {
+            String value = chunk.text().trim();
+            if (value.isEmpty()) {
+                continue;
+            }
+            if (previous != null && needsSpace(previous, chunk, orientation)
+                    && current.length() > 0) {
+                current.append(' ');
+            }
+            TextStyle style = chunk.style() == null ? TextStyle.DEFAULT : chunk.style();
+            if (currentStyle == null) {
+                currentStyle = style;
+            } else if (!currentStyle.equals(style)) {
+                flushSpan(spans, current, currentStyle);
+                currentStyle = style;
+            }
+            current.append(value);
+            previous = chunk;
+        }
+        flushSpan(spans, current, currentStyle);
+        return spans;
+    }
+
+    private static void flushSpan(List<TextSpan> spans, StringBuilder text, TextStyle style) {
+        if (text.length() == 0) {
+            return;
+        }
+        spans.add(new TextSpan(text.toString(), style == null ? TextStyle.DEFAULT : style));
+        text.setLength(0);
     }
 
     /** Адрес ссылки сегмента: все его фрагменты — одна ссылка (иначе null). */

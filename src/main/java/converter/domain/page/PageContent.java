@@ -7,20 +7,26 @@ import converter.domain.text.TextBlock;
 
 import java.util.List;
 
-/** Содержимое одной страницы документа: геометрия, таблицы, текст, картинки и колонтитулы. */
+/** Содержимое одной страницы: геометрия, таблицы, текст, картинки, колонтитулы и колонки. */
 public record PageContent(int index, PageGeometry geometry,
                           List<TableGraph> tables, List<TextBlock> textBlocks,
-                          List<PageImage> images, PageDecor decor) {
+                          List<PageImage> images, PageDecor decor, PageColumns columns) {
 
     public PageContent {
         tables = List.copyOf(tables);
         textBlocks = List.copyOf(textBlocks);
         images = List.copyOf(images);
         decor = decor == null ? PageDecor.EMPTY : decor;
+        columns = columns == null ? PageColumns.EMPTY : columns;
+    }
+
+    public PageContent(int index, PageGeometry geometry, List<TableGraph> tables,
+                       List<TextBlock> textBlocks, List<PageImage> images, PageDecor decor) {
+        this(index, geometry, tables, textBlocks, images, decor, PageColumns.EMPTY);
     }
 
     public PageContent(int index, PageGeometry geometry, List<TableGraph> tables,
                        List<TextBlock> textBlocks, List<PageImage> images) {
-        this(index, geometry, tables, textBlocks, images, PageDecor.EMPTY);
+        this(index, geometry, tables, textBlocks, images, PageDecor.EMPTY, PageColumns.EMPTY);
     }
 }

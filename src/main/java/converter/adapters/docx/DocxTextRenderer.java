@@ -6,7 +6,9 @@ import converter.domain.text.TextAlignment;
 import converter.domain.text.TextBlock;
 import converter.domain.text.TextLine;
 import converter.domain.text.TextSegment;
+import converter.domain.text.TextSpan;
 import converter.domain.text.TextStyle;
+import org.apache.poi.xwpf.usermodel.BreakType;
 import org.apache.poi.xwpf.usermodel.LineSpacingRule;
 import org.apache.poi.xwpf.usermodel.ParagraphAlignment;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
@@ -14,8 +16,10 @@ import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFRun;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTFramePr;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTPPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTRPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTSpacing;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTabs;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTcPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTextDirection;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STHAnchor;
@@ -28,9 +32,11 @@ import org.openxmlformats.schemas.wordprocessingml.x2006.main.STWrap;
 import java.awt.Font;
 import java.awt.font.FontRenderContext;
 import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
-/** Текст DOCX: абзацы-рамки вне таблиц и содержимое ячеек. */
+/** Текст DOCX: абзацы вне таблиц в потоке и содержимое ячеек. */
 final class DocxTextRenderer {
 
     private static final FontRenderContext FRC = new FontRenderContext(null, true, true);
@@ -38,20 +44,127 @@ final class DocxTextRenderer {
     private DocxTextRenderer() {
     }
 
+    /** Фрагмент строки в потоке: сегмент, запасной стиль, нумерация и его Y. */
+    record FlowPiece(TextSegment segment, TextStyle style, Numbering numbering, float top) {
+    }
+
     /** Пустой абзац минимальной высоты: разделитель между соседними таблицами. */
     static void addThinParagraph(XWPFDocument document) {
+        addSpacer(document, DocxUnits.toTwips(DocxUnits.MIN_LINE_HEIGHT));
+    }
+
+    /** Пустой абзац заданной высоты: опускает поток до координаты PDF. */
+    static void addSpacer(XWPFDocument document, int twips) {
+        if (twips <= 0) {
+            return;
+        }
+        XWPFParagraph paragraph = document.createParagraph();
+        paragraph.setSpacingBefore(0);
+        paragraph.setSpacingAfter(0);
+        paragraph.setSpacingBetween(twips / (float) DocxUnits.POINTS_TO_TWIPS,
+                LineSpacingRule.EXACT);
+    }
+
+    /** Разрыв колонки: следующий текст пойдёт в следующую колонку секции. */
+    static void addColumnBreak(XWPFDocument document) {
         XWPFParagraph paragraph = document.createParagraph();
         paragraph.setSpacingBefore(0);
         paragraph.setSpacingAfter(0);
         paragraph.setSpacingBetween(DocxUnits.MIN_LINE_HEIGHT, LineSpacingRule.EXACT);
+        paragraph.createRun().addBreak(BreakType.COLUMN);
     }
 
     /**
-     * Абзацы текста вне таблиц: каждая колонка строки — абзац-рамка, привязанный
-     * к координатам страницы (поэтому строки не влияют на поток и не плывут).
-     * Право-выровненные колонки получают ширину рамки, равную их области в PDF,
-     * чтобы сумма держалась за правый край даже при отличиях метрик шрифта.
+     * Строка текста вне таблицы — один абзац в потоке. Соседние по вертикали
+     * фрагменты (колонки без рамок) разделяются табуляциями с координатами
+     * из PDF, поэтому текст не перекрывается и не сдвигает страницу.
      */
+    static void addFlowRow(XWPFDocument document, List<FlowPiece> pieces, float originX,
+                           float areaRight, float rowTop, int lineHeightTwips,
+                           DocxNumbering numbering) {
+        if (pieces.isEmpty()) {
+            return;
+        }
+        List<FlowPiece> ordered = new ArrayList<>(pieces);
+        ordered.sort(Comparator.comparingDouble(piece -> piece.segment().left()));
+        XWPFParagraph paragraph = document.createParagraph();
+        prepareExactParagraph(paragraph, lineHeightTwips);
+        FlowPiece first = ordered.get(0);
+        FlowPiece last = ordered.get(ordered.size() - 1);
+        paragraph.setAlignment(DocxStyleMapper.alignment(first.segment().alignment()));
+        paragraph.setIndentationLeft(Math.max(0,
+                DocxUnits.toTwips(first.segment().left() - originX)));
+        paragraph.setIndentationRight(Math.max(0,
+                DocxUnits.toTwips(areaRight - last.segment().right()))
+                - DocxUnits.CELL_OVERFLOW_SLACK_TWIPS);
+        if (ordered.size() > 1) {
+            paragraph.setAlignment(ParagraphAlignment.LEFT);
+            addTabStops(paragraph, ordered, originX);
+        }
+        for (int i = 0; i < ordered.size(); i++) {
+            if (i > 0) {
+                XWPFRun tab = paragraph.createRun();
+                DocxStyleMapper.applyStyle(tab, ordered.get(i - 1).style());
+                tab.setText("\t");
+            }
+            FlowPiece piece = ordered.get(i);
+            int shift = Math.max(0, Math.round((rowTop - piece.top()) * 2f));
+            addSegmentRuns(paragraph, piece.segment(), piece.style(),
+                    piece.segment().right() - piece.segment().left(), shift);
+        }
+        Numbering item = null;
+        for (FlowPiece piece : ordered) {
+            if (piece.numbering() != null) {
+                item = piece.numbering();
+                break;
+            }
+        }
+        DocxStyleMapper.applyMarkStyle(paragraph, first.style());
+        applyNumbering(paragraph, item, numbering);
+    }
+
+    private static void addTabStops(XWPFParagraph paragraph, List<FlowPiece> pieces, float originX) {
+        var ppr = paragraph.getCTP().isSetPPr()
+                ? paragraph.getCTP().getPPr()
+                : paragraph.getCTP().addNewPPr();
+        CTTabs tabs = ppr.isSetTabs() ? ppr.getTabs() : ppr.addNewTabs();
+        for (int i = 1; i < pieces.size(); i++) {
+            TextSegment segment = pieces.get(i).segment();
+            boolean right = segment.alignment() == TextAlignment.RIGHT;
+            int position = Math.max(1, DocxUnits.toTwips(
+                    (right ? segment.right() : segment.left()) - originX));
+            var tab = tabs.addNewTab();
+            tab.setVal(right ? STTabJc.RIGHT : STTabJc.LEFT);
+            tab.setPos(BigInteger.valueOf(position));
+        }
+    }
+
+    private static void prepareExactParagraph(XWPFParagraph paragraph, int lineHeightTwips) {
+        var ppr = paragraph.getCTP().isSetPPr()
+                ? paragraph.getCTP().getPPr()
+                : paragraph.getCTP().addNewPPr();
+        var spacing = ppr.isSetSpacing() ? ppr.getSpacing() : ppr.addNewSpacing();
+        spacing.setBefore(BigInteger.ZERO);
+        spacing.setAfter(BigInteger.ZERO);
+        spacing.setLine(BigInteger.valueOf(Math.max(1, lineHeightTwips)));
+        spacing.setLineRule(STLineSpacingRule.EXACT);
+    }
+
+    /** Максимальный кегль среди стилей строки (для межстрочного интервала). */
+    static float maxFontSize(List<FlowPiece> pieces) {
+        float max = 0f;
+        for (FlowPiece piece : pieces) {
+            if (piece.style() != null) {
+                max = Math.max(max, piece.style().fontSize());
+            }
+            for (TextSpan span : piece.segment().spans()) {
+                max = Math.max(max, span.style().fontSize());
+            }
+        }
+        return max <= 0f ? 10f : max;
+    }
+
+    /** Запасной вариант для повёрнутого текста вне таблиц — абзац-рамка. */
     static void addTextBlock(XWPFDocument document, TextBlock block, DocxNumbering numbering) {
         for (TextLine line : block.getLines()) {
             TextStyle style = line.style() == null ? TextStyle.DEFAULT : line.style();
@@ -61,27 +174,27 @@ final class DocxTextRenderer {
                     : line.segments();
             Numbering item = line.numbering();
             for (TextSegment segment : segments) {
-                addTextSegment(document, segment, style, item, numbering);
+                addAbsoluteSegment(document, segment, style, item, numbering);
                 item = null;
             }
         }
     }
 
-    private static void addTextSegment(XWPFDocument document, TextSegment segment, TextStyle style,
-                                       Numbering item, DocxNumbering numbering) {
+    /** Один фрагмент строки отдельным абзацем-рамкой в координатах PDF. */
+    private static void addAbsoluteSegment(XWPFDocument document, TextSegment segment,
+                                           TextStyle style, Numbering item, DocxNumbering numbering) {
         XWPFParagraph paragraph = document.createParagraph();
         paragraph.setSpacingBefore(0);
         paragraph.setSpacingAfter(0);
-        paragraph.setSpacingBetween(style.fontSize() * 1.15f, LineSpacingRule.EXACT);
+        paragraph.setSpacingBetween(maxFontSize(segment, style) * 1.15f,
+                LineSpacingRule.EXACT);
         paragraph.setIndentationLeft(0);
         paragraph.setAlignment(DocxStyleMapper.alignment(segment.alignment()));
-
-        addText(paragraph, segment.text(), style,
-                item == null ? segment.right() - segment.left() : 0f, segment.link());
+        float targetWidth = item == null ? segment.right() - segment.left() : 0f;
+        addSegmentRuns(paragraph, segment, style, targetWidth);
         if (item != null && numbering != null) {
             numbering.apply(paragraph, item);
         }
-
         var paragraphProperties = paragraph.getCTP().isSetPPr()
                 ? paragraph.getCTP().getPPr()
                 : paragraph.getCTP().addNewPPr();
@@ -104,6 +217,70 @@ final class DocxTextRenderer {
         frame.setHSpace(BigInteger.ZERO);
         frame.setVSpace(BigInteger.ZERO);
         frame.setAnchorLock(true);
+    }
+
+    /** Текст сегмента по участкам начертания с подгонкой ширины под PDF. */
+    private static void addSegmentRuns(XWPFParagraph paragraph, TextSegment segment,
+                                       TextStyle fallback, float targetWidth) {
+        addSegmentRuns(paragraph, segment, fallback, targetWidth, 0);
+    }
+
+    private static void addSegmentRuns(XWPFParagraph paragraph, TextSegment segment,
+                                       TextStyle fallback, float targetWidth,
+                                       int textPosition) {
+        List<TextSpan> spans = segment.spans().isEmpty()
+                ? List.of(new TextSpan(segment.text(), fallback))
+                : segment.spans();
+        float natural = 0f;
+        for (TextSpan span : spans) {
+            natural += textWidth(span.text(), span.style());
+        }
+        int scale = 0;
+        if (targetWidth > 0f && natural > 0f) {
+            int candidate = Math.round(100f * targetWidth / natural);
+            if (candidate >= 50 && candidate <= 150 && Math.abs(candidate - 100) >= 1) {
+                scale = candidate;
+            }
+        }
+        for (TextSpan span : spans) {
+            XWPFRun run = segment.link() == null
+                    ? paragraph.createRun()
+                    : paragraph.createHyperlinkRun(segment.link());
+            DocxStyleMapper.applyStyle(run, span.style());
+            run.setText(span.text());
+            if (textPosition != 0) {
+                run.setTextPosition(textPosition);
+            }
+            applyScale(run, scale);
+        }
+    }
+
+    private static void applyScale(XWPFRun run, int scale) {
+        if (scale == 0) {
+            return;
+        }
+        CTRPr properties = run.getCTR().isSetRPr()
+                ? run.getCTR().getRPr()
+                : run.getCTR().addNewRPr();
+        var textScale = properties.sizeOfWArray() > 0
+                ? properties.getWArray(0)
+                : properties.addNewW();
+        textScale.setVal(BigInteger.valueOf(scale));
+    }
+
+    private static float maxFontSize(TextSegment segment, TextStyle fallback) {
+        float max = fallback == null ? 10f : fallback.fontSize();
+        for (TextSpan span : segment.spans()) {
+            max = Math.max(max, span.style().fontSize());
+        }
+        return max;
+    }
+
+    private static void applyNumbering(XWPFParagraph paragraph, Numbering item,
+                                       DocxNumbering numbering) {
+        if (item != null && numbering != null) {
+            numbering.apply(paragraph, item);
+        }
     }
 
     /**
@@ -171,10 +348,17 @@ final class DocxTextRenderer {
                 addSegmentedText(paragraph, line, style, block.bounds().left());
             } else {
                 applyIndents(paragraph, block, line);
-                addText(paragraph, lines.get(i), style,
-                        item == null ? block.textWidthAt(i) : 0f);
+                TextSegment single = line != null && line.segments().size() == 1
+                        ? line.segments().get(0) : null;
+                float targetWidth = item == null ? block.textWidthAt(i) : 0f;
+                if (single != null && !single.spans().isEmpty()) {
+                    addSegmentRuns(paragraph, single, style, targetWidth);
+                } else {
+                    addText(paragraph, lines.get(i), style, targetWidth);
+                }
             }
             if (item != null && numbering != null) {
+                DocxStyleMapper.applyMarkStyle(paragraph, style);
                 numbering.apply(paragraph, item);
             }
         }
@@ -265,8 +449,7 @@ final class DocxTextRenderer {
                 tabRun.setText("\t");
             }
             TextSegment segment = segments.get(i);
-            addText(paragraph, segment.text(), style, segment.right() - segment.left(),
-                    segment.link());
+            addSegmentRuns(paragraph, segment, style, segment.right() - segment.left());
         }
     }
 

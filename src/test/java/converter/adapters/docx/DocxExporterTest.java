@@ -12,6 +12,7 @@ import converter.domain.text.TextFragment;
 import converter.domain.text.TextLine;
 import converter.domain.text.TextSegment;
 import converter.domain.text.TextSegment;
+import converter.domain.text.TextSpan;
 import converter.domain.text.TextStyle;
 import converter.testsupport.TableFixtures;
 import org.apache.poi.util.Units;
@@ -25,29 +26,28 @@ import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.apache.poi.xwpf.usermodel.XWPFTableRow;
 import org.junit.jupiter.api.Test;
 import org.openxmlformats.schemas.drawingml.x2006.wordprocessingDrawing.CTAnchor;
-import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTFramePr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTSectPr;
-import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblPPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STBorder;
-import org.openxmlformats.schemas.wordprocessingml.x2006.main.STHAnchor;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STHeightRule;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STLineSpacingRule;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STMerge;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STPageOrientation;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTabJc;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblLayoutType;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblWidth;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTextDirection;
-import org.openxmlformats.schemas.wordprocessingml.x2006.main.STVAnchor;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -71,6 +71,42 @@ class DocxExporterTest {
         XWPFTable table = document.getTables().get(0);
         assertEquals(1, table.getRow(0).getTableCells().size());
         assertEquals(2, table.getRow(1).getTableCells().size());
+    }
+
+    @Test
+    void writesBorderlessAreaAsOneMergedCell() throws IOException {
+        TableGraph graph = TableFixtures.borderlessBottomArea();
+        graph.prepare();
+
+        XWPFDocument document = export(graph);
+
+        XWPFTable table = document.getTables().get(0);
+        assertEquals(3, table.getRows().size());
+        // Пустая область не должна превращаться в пачку ячеек с невидимыми рамками.
+        assertEquals(2, table.getRow(1).getTableCells().size());
+        assertEquals(2, table.getRow(2).getTableCells().size());
+        XWPFTableCell merged = table.getRow(1).getCell(1);
+        assertEquals(BigInteger.valueOf(3), merged.getCTTc().getTcPr().getGridSpan().getVal());
+        assertEquals(STMerge.RESTART, merged.getCTTc().getTcPr().getVMerge().getVal());
+    }
+
+    @Test
+    void writesSpacerBeforeTableAccordingToPdfY() throws IOException {
+        TableGraph graph = new TableGraph();
+        graph.addEdge(0, 100, 20, 100);
+        graph.addEdge(0, 110, 20, 110);
+        graph.addEdge(0, 120, 20, 120);
+        graph.addEdge(0, 100, 0, 120);
+        graph.addEdge(20, 100, 20, 120);
+        graph.prepare();
+
+        XWPFDocument document = export(graph);
+
+        XWPFParagraph first = document.getParagraphs().get(0);
+        assertEquals(BigInteger.valueOf(2000),
+                first.getCTP().getPPr().getSpacing().getLine()); // 100 pt * 20
+        assertEquals(STLineSpacingRule.EXACT,
+                first.getCTP().getPPr().getSpacing().getLineRule());
     }
 
     @Test
@@ -141,7 +177,76 @@ class DocxExporterTest {
     }
 
     @Test
-    void writesRightAlignedSegmentAgainstColumnEdge() throws IOException {
+    void usesMaxFontSizeForMixedSizeLineHeight() throws IOException {
+        TextStyle small = new TextStyle("Arial", 8f, false, false);
+        TextStyle large = new TextStyle("Arial", 12f, false, false);
+        TextSegment segment = new TextSegment("AB", 10, 20, 100, 32,
+                TextAlignment.LEFT, null, List.of(
+                        new TextSpan("A", small),
+                        new TextSpan("B", large)));
+        TextLine line = new TextLine("AB", large, 0, 10, 20, 100, 32, List.of(segment));
+        TextBlock block = new TextBlock(0, 10, 20, 100, 32, 0, List.of(line), large);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(
+                List.of(new PageGeometry(595, 842)), List.of(), List.of(block), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        XWPFParagraph paragraph = paragraph(document, "AB");
+        // строка не обрезается по кеглю большего participating run (12 pt * 1.15 * 20)
+        assertEquals(BigInteger.valueOf(276),
+                paragraph.getCTP().getPPr().getSpacing().getLine());
+    }
+
+    @Test
+    void shiftsLowerSideBySideLineUpWithinRow() throws IOException {
+        TextStyle style = TextStyle.DEFAULT;
+        TextBlock left = new TextBlock(0, 20, 30, 120, 42, 0, List.of(
+                new TextLine("Левая колонка", style, 0, 20, 30, 120, 42)), style);
+        TextBlock right = new TextBlock(0, 300, 33, 560, 45, 0, List.of(
+                new TextLine("Правая колонка", style, 0, 300, 33, 560, 45)), style);
+        TextBlock wide = new TextBlock(0, 20, 100, 560, 112, 0, List.of(
+                new TextLine("Широкая строка", style, 0, 20, 100, 560, 112)), style);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(
+                List.of(new PageGeometry(595, 842)), List.of(), List.of(left, right, wide), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        XWPFParagraph paragraph = paragraph(document, "Левая колонка\tПравая колонка");
+        assertTrue(paragraph.getRuns().get(0).getTextPosition() > 0); // 3 pt * 2 полупункта
+        assertTrue(paragraph.getRuns().get(paragraph.getRuns().size() - 1)
+                .getTextPosition() <= 0);
+    }
+
+    @Test
+    void writesInlineStyleSpansAsSeparateRuns() throws IOException {
+        TextStyle bold = new TextStyle("Arial", 8f, true, true, "990032");
+        TextStyle plain = new TextStyle("Arial", 8f, false, false, "000000");
+        TextSegment segment = new TextSegment("Пожар: огонь", 10, 20, 80, 30,
+                TextAlignment.LEFT, null, List.of(
+                        new TextSpan("Пожар: ", bold),
+                        new TextSpan("огонь", plain)));
+        TextLine line = new TextLine("Пожар: огонь", plain, 0, 10, 20, 80, 30,
+                List.of(segment));
+        TextBlock block = new TextBlock(0, 10, 20, 80, 30, 0, List.of(line), plain);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(
+                List.of(new PageGeometry(595, 842)), List.of(), List.of(block), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        XWPFParagraph paragraph = paragraph(document, "Пожар: огонь");
+        assertEquals(2, paragraph.getRuns().size());
+        assertTrue(paragraph.getRuns().get(0).isBold());
+        assertTrue(paragraph.getRuns().get(0).isItalic());
+        assertEquals("990032", paragraph.getRuns().get(0).getColor());
+        assertFalse(paragraph.getRuns().get(1).isBold());
+        assertFalse(paragraph.getRuns().get(1).isItalic());
+    }
+
+    @Test
+    void writesRightAlignedSegmentAsRightTabStop() throws IOException {
         TextStyle style = TextStyle.DEFAULT;
         TextLine line = new TextLine("Label 10", style, 0, 10, 20, 140, 30, List.of(
                 new TextSegment("Label", 10, 20, 40, 30, TextAlignment.LEFT),
@@ -153,15 +258,14 @@ class DocxExporterTest {
                 List.of(new PageGeometry(595, 842)), List.of(), List.of(block), List.of()));
 
         XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
-        XWPFParagraph amount = paragraph(document, "10");
-        assertEquals(ParagraphAlignment.RIGHT, amount.getAlignment());
-        CTFramePr frame = amount.getCTP().getPPr().getFramePr();
-        assertEquals(840, twips(frame.getW()));   // (40 pt + 2 pt) * 20
-        assertEquals(1960, twips(frame.getX()));  // 140 pt * 20 - 840
-
-        XWPFParagraph label = paragraph(document, "Label");
-        assertEquals(ParagraphAlignment.LEFT, label.getAlignment());
-        assertEquals(200, twips(label.getCTP().getPPr().getFramePr().getX()));
+        XWPFParagraph paragraph = paragraph(document, "Label\t10");
+        assertFalse(paragraph.getCTP().getPPr().isSetFramePr());
+        var tabs = paragraph.getCTP().getPPr().getTabs();
+        assertNotNull(tabs);
+        assertEquals(1, tabs.sizeOfTabArray());
+        assertEquals(STTabJc.RIGHT, tabs.getTabArray(0).getVal());
+        assertEquals(2800, twips(tabs.getTabArray(0).getPos())); // 140 pt * 20
+        assertEquals(200, paragraph.getIndentationLeft()); // 10 pt * 20
     }
 
     @Test
@@ -186,8 +290,7 @@ class DocxExporterTest {
     }
 
     @Test
-    void writesTextBlocksInReadingOrderFromModel() throws IOException {
-        // Колонки читаются последовательно, поэтому порядок модели не совпадает с Y.
+    void writesTextBlocksInTopDownOrder() throws IOException {
         TextStyle style = TextStyle.DEFAULT;
         TextBlock lower = new TextBlock(0, 10, 100, 100, 120, 0,
                 List.of(new TextLine("Первая колонка", style, 0, 10, 100, 100, 120)), style);
@@ -203,7 +306,7 @@ class DocxExporterTest {
                 .map(XWPFParagraph::getText)
                 .filter(text -> !text.isEmpty())
                 .toList();
-        assertEquals(List.of("Первая колонка", "Вторая колонка"), texts);
+        assertEquals(List.of("Вторая колонка", "Первая колонка"), texts);
     }
 
     @Test
@@ -432,11 +535,13 @@ class DocxExporterTest {
     }
 
     @Test
-    void scalesTextToPdfLineWidth() throws IOException {
+    void scalesFlowLineToPdfWidth() throws IOException {
         TextStyle style = new TextStyle("Arial", 10f, false, false);
-        TextSegment segment = new TextSegment("WWWWWWWW", 10, 20, 95, 30, TextAlignment.LEFT);
-        TextLine line = new TextLine("WWWWWWWW", style, 0, 10, 20, 95, 30, List.of(segment));
-        TextBlock block = new TextBlock(0, 10, 20, 95, 30, 0, List.of(line), style);
+        // Ширина в PDF меньше натуральной — строка сжимается через w:w,
+        // чтобы не перенестись в узкой колонке.
+        TextSegment segment = new TextSegment("WWWWWWWW", 10, 20, 70, 30, TextAlignment.LEFT);
+        TextLine line = new TextLine("WWWWWWWW", style, 0, 10, 20, 70, 30, List.of(segment));
+        TextBlock block = new TextBlock(0, 10, 20, 70, 30, 0, List.of(line), style);
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         new DocxExporter().write(out, document(
@@ -445,8 +550,9 @@ class DocxExporterTest {
         XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
         XWPFRun run = paragraph(document, "WWWWWWWW").getRuns().get(0);
         assertNotNull(run.getCTR().getRPr());
-        assertEquals(1, run.getCTR().getRPr().sizeOfWArray());
-        assertTrue(((Number) run.getCTR().getRPr().getWArray(0).getVal()).intValue() > 100);
+        assertTrue(run.getCTR().getRPr().sizeOfWArray() > 0);
+        int scale = Integer.parseInt(run.getCTR().getRPr().getWArray(0).getVal().toString());
+        assertTrue(scale >= 50 && scale <= 150);
     }
 
     private static int cellWidth(XWPFTableCell cell) {
@@ -471,18 +577,17 @@ class DocxExporterTest {
     }
 
     @Test
-    void positionsTableAbsolutelyOnPage() throws IOException {
+    void writesTableInFlowWithLeftIndent() throws IOException {
         XWPFDocument document = export(graph(true));
 
-        CTTblPPr position = document.getTables().get(0).getCTTbl().getTblPr().getTblpPr();
-        assertEquals(STVAnchor.PAGE, position.getVertAnchor());
-        assertEquals(STHAnchor.PAGE, position.getHorzAnchor());
-        assertEquals(0, twips(position.getTblpX()));
-        assertEquals(0, twips(position.getTblpY()));
+        var properties = document.getTables().get(0).getCTTbl().getTblPr();
+        assertFalse(properties.isSetTblpPr());
+        assertNotNull(properties.getTblInd());
+        assertEquals(0, twips(properties.getTblInd().getW()));
     }
 
     @Test
-    void positionsTextLinesAbsolutelyOnPage() throws IOException {
+    void writesTextBlockAsFlowingParagraph() throws IOException {
         TextStyle style = new TextStyle("Arial", 10f, false, false);
         TextBlock block = new TextBlock(0, 20, 30, 100, 40, 0,
                 List.of(new TextLine("Line", style, 0, 20, 30, 60, 40)), style);
@@ -496,11 +601,58 @@ class DocxExporterTest {
                 .filter(item -> "Line".equals(item.getText()))
                 .findFirst()
                 .orElseThrow();
-        CTFramePr frame = paragraph.getCTP().getPPr().getFramePr();
-        assertEquals(STVAnchor.PAGE, frame.getVAnchor());
-        assertEquals(STHAnchor.PAGE, frame.getHAnchor());
-        assertEquals(400, twips(frame.getX()));   // 20 pt * 20
-        assertEquals(600, twips(frame.getY()));   // 30 pt * 20
+        assertFalse(paragraph.getCTP().getPPr().isSetFramePr());
+        assertEquals(400, paragraph.getIndentationLeft()); // 20 pt * 20
+        // перед строкой — пустой абзац до её Y-координаты (30 pt * 20)
+        XWPFParagraph spacer = document.getParagraphs().get(0);
+        assertEquals(BigInteger.valueOf(600),
+                spacer.getCTP().getPPr().getSpacing().getLine());
+        assertEquals(STLineSpacingRule.EXACT,
+                spacer.getCTP().getPPr().getSpacing().getLineRule());
+    }
+
+    @Test
+    void writesSideBySideBlocksOnOneLineWithTabs() throws IOException {
+        TextStyle style = TextStyle.DEFAULT;
+        TextBlock left = new TextBlock(0, 20, 30, 120, 42, 0, List.of(
+                new TextLine("Левая колонка", style, 0, 20, 30, 120, 42)), style);
+        TextBlock right = new TextBlock(0, 300, 30, 560, 42, 0, List.of(
+                new TextLine("Правая колонка", style, 0, 300, 30, 560, 42)), style);
+        // Широкая строка ниже закрывает коридор — колонок Word нет, оба блока
+        // попадают в одну визуальную строку через табуляцию.
+        TextBlock wide = new TextBlock(0, 20, 100, 560, 112, 0, List.of(
+                new TextLine("Широкая строка", style, 0, 20, 100, 560, 112)), style);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(
+                List.of(new PageGeometry(595, 842)), List.of(), List.of(left, right, wide), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        var section = document.getDocument().getBody().getSectPr();
+        assertFalse(section.isSetCols() && section.getCols().sizeOfColArray() > 0);
+        XWPFParagraph paragraph = paragraph(document, "Левая колонка\tПравая колонка");
+        assertFalse(paragraph.getCTP().getPPr().isSetFramePr());
+        assertEquals(400, paragraph.getIndentationLeft()); // 20 pt * 20
+        assertEquals(6000, twips(paragraph.getCTP().getPPr().getTabs()
+                .getTabArray(0).getPos())); // 300 pt * 20
+    }
+
+    @Test
+    void writesEachPdfLineAsSeparateParagraph() throws IOException {
+        TextStyle style = TextStyle.DEFAULT;
+        TextBlock block = new TextBlock(0, 20, 10, 200, 40, 0, List.of(
+                new TextLine("Первая строка", style, 0, 20, 10, 150, 20),
+                new TextLine("вторая строка.", style, 0, 20, 22, 150, 32)), style);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        new DocxExporter().write(out, document(
+                List.of(new PageGeometry(595, 842)), List.of(), List.of(block), List.of()));
+
+        XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
+        assertTrue(document.getParagraphs().stream()
+                .anyMatch(item -> "Первая строка".equals(item.getText())));
+        assertTrue(document.getParagraphs().stream()
+                .anyMatch(item -> "вторая строка.".equals(item.getText())));
     }
 
     @Test

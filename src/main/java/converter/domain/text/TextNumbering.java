@@ -102,8 +102,7 @@ public final class TextNumbering {
             if (rest.isEmpty()) {
                 continue;
             }
-            result.add(new TextSegment(rest, segment.left(), segment.top(), segment.right(),
-                    segment.bottom(), segment.alignment(), segment.link()));
+            result.add(segment.withoutPrefix(text.length() - rest.length(), rest));
         }
         return result;
     }

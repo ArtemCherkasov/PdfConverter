@@ -170,6 +170,23 @@ class TableGraphTest {
     }
 
     @Test
+    void growsMergedCellOverCelllessArea() {
+        TableGraph graph = TableFixtures.borderlessBottomArea();
+
+        graph.prepare();
+
+        TableCell big = cell(graph.getMergeRectangles(), 1, 1);
+        assertEquals(2, big.getXMerge());
+        assertEquals(1, big.getYMerge());
+        assertEquals(10f, big.getX1(), 0.001f);
+        assertEquals(30f, big.getX3(), 0.001f);
+        assertEquals(0f, big.getY1(), 0.001f);
+        assertEquals(20f, big.getY3(), 0.001f);
+        assertTrue(graph.getMergeRectangles().stream()
+                .noneMatch(cell -> cell.getRow() == 2 && cell.getCol() > 0));
+    }
+
+    @Test
     void boundsCoverAllMergeCells() {
         TableGraph graph = TableFixtures.mergedTopRow();
         graph.prepare();

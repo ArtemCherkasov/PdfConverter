@@ -69,6 +69,23 @@ class TextLinesTest {
     }
 
     @Test
+    void splitsSegmentIntoStyledSpans() {
+        TextStyle bold = new TextStyle("Arial", 8f, true, false);
+        TextFragment label = new TextFragment("Пожар:", 0, 10, 10, 40, 18, bold);
+        TextFragment rest = new TextFragment("огонь", 0, 44, 10, 70, 18, TextStyle.DEFAULT);
+
+        List<TextLine> lines = TextLines.group(List.of(label, rest), 0);
+
+        assertEquals(1, lines.size());
+        List<TextSpan> spans = lines.get(0).segments().get(0).spans();
+        assertEquals(2, spans.size());
+        assertEquals(bold, spans.get(0).style());
+        assertEquals("Пожар:", spans.get(0).text().strip());
+        assertEquals(TextStyle.DEFAULT, spans.get(1).style());
+        assertEquals("огонь", spans.get(1).text());
+    }
+
+    @Test
     void keepsAnnotationLinkOverDetectedOne() {
         TextFragment fragment = new TextFragment("www.rgs.ru", 0, 10, 2, 80, 10)
                 .withLink("http://www.rgs.ru/");

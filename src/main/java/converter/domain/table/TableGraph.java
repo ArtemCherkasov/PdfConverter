@@ -121,6 +121,7 @@ public final class TableGraph {
         buildRectangles();
         computeMerges();
         buildMergeRectangles();
+        extendOverHoles();
         computeBorders();
     }
 
@@ -215,6 +216,18 @@ public final class TableGraph {
      * над числовыми колонками), в DOCX рисуем её невидимой.
      */
     private BorderSide side(boolean horizontal, float fixed, float from, float to) {
+        Coverage coverage = coverage(horizontal, fixed, from, to);
+        return coverage.full() ? coverage.style() : BorderSide.NONE;
+    }
+
+    /** Сторона разорвана линией: часть стороны покрыта, часть — нет. */
+    private boolean isPartial(boolean horizontal, float fixed, float from, float to) {
+        Coverage coverage = coverage(horizontal, fixed, from, to);
+        return coverage.covered() > EDGE_TOLERANCE && !coverage.full();
+    }
+
+    /** Покрытие стороны реальными линиями: полное, частичное или нулевое. */
+    private Coverage coverage(boolean horizontal, float fixed, float from, float to) {
         List<float[]> intervals = new ArrayList<>();
         BorderSide style = BorderSide.NONE;
         float bestLength = -1;
@@ -245,21 +258,132 @@ public final class TableGraph {
             }
         }
         if (intervals.isEmpty()) {
-            return BorderSide.NONE;
+            return new Coverage(false, 0f, BorderSide.NONE);
         }
 
         intervals.sort((a, b) -> Float.compare(a[0], b[0]));
-        float covered = from;
+        float coveredUntil = from;
+        float covered = 0f;
+        boolean full = true;
         for (float[] interval : intervals) {
-            if (interval[0] > covered + COVER_TOLERANCE) {
-                return BorderSide.NONE;
+            float start = Math.max(interval[0], from);
+            float end = Math.min(interval[1], to);
+            if (end <= start) {
+                continue;
             }
-            covered = Math.max(covered, interval[1]);
-            if (covered >= to - COVER_TOLERANCE) {
-                return style;
+            if (start > coveredUntil + COVER_TOLERANCE) {
+                full = false;
+            }
+            covered += Math.max(0f, end - Math.max(start, coveredUntil));
+            coveredUntil = Math.max(coveredUntil, end);
+        }
+        full = full && coveredUntil >= to - COVER_TOLERANCE;
+        return new Coverage(full, covered, style);
+    }
+
+    /**
+     * Достраивает блоки на пустые участки сетки: большая объединённая ячейка
+     * в PDF может не иметь внутренних линий, и её части попадают в сетку как
+     * «воображаемые» ячейки, которые {@link CellGridBuilder} отбрасывает.
+     * Блок растягивается на такие участки, если ни одна из сторон нового
+     * прямоугольника не разорвана линией.
+     */
+    private void extendOverHoles() {
+        if (mergeCells.isEmpty()) {
+            return;
+        }
+        GridLines grid = GridLines.of(fullEdges);
+        if (grid.isEmpty()) {
+            return;
+        }
+        boolean[][] occupied = new boolean[grid.rows()][grid.columns()];
+        for (TableCell block : mergeCells) {
+            markBlock(occupied, block);
+        }
+        List<TableCell> extended = new ArrayList<>(mergeCells.size());
+        for (TableCell block : mergeCells) {
+            TableCell grown = growOverHoles(block, occupied, grid);
+            markBlock(occupied, grown);
+            extended.add(grown);
+        }
+        mergeCells = extended;
+    }
+
+    private TableCell growOverHoles(TableCell block, boolean[][] occupied, GridLines grid) {
+        int cols = grid.columns();
+        int rows = grid.rows();
+        int col = Math.max(0, Math.min(block.getCol(), cols - 1));
+        int row = Math.max(0, Math.min(block.getRow(), rows - 1));
+        int endCol = Math.min(cols, col + block.getXMerge() + 1);
+        int endRow = Math.min(rows, row + block.getYMerge() + 1);
+
+        int bestCol = endCol;
+        int bestRow = endRow;
+        long bestArea = 0;
+        for (int candidateCol = endCol; candidateCol <= cols; candidateCol++) {
+            for (int candidateRow = endRow; candidateRow <= rows; candidateRow++) {
+                if (candidateCol == endCol && candidateRow == endRow) {
+                    continue;
+                }
+                long area = (long) (candidateCol - col) * (candidateRow - row);
+                if (area <= bestArea
+                        || !holesOnly(occupied, row, col, endRow, endCol, candidateRow, candidateCol)
+                        || hasBrokenSide(grid, row, col, candidateRow, candidateCol)) {
+                    continue;
+                }
+                bestArea = area;
+                bestCol = candidateCol;
+                bestRow = candidateRow;
             }
         }
-        return BorderSide.NONE;
+        if (bestArea == 0) {
+            return block;
+        }
+        TableCell grown = block.expandedTo(grid.xs().get(bestCol), grid.ys().get(bestRow));
+        grown.setXMerge(bestCol - col - 1);
+        grown.setYMerge(bestRow - row - 1);
+        return grown;
+    }
+
+    /** В добавляемой части прямоугольника нет реальных ячеек — только пустые места сетки. */
+    private static boolean holesOnly(boolean[][] occupied, int row, int col,
+                                     int endRow, int endCol, int candidateRow, int candidateCol) {
+        for (int r = row; r < candidateRow; r++) {
+            for (int c = col; c < candidateCol; c++) {
+                boolean original = r < endRow && c < endCol;
+                if (!original && occupied[r][c]) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Ни одна сторона прямоугольника не покрыта линией частично. */
+    private boolean hasBrokenSide(GridLines grid, int row, int col, int endRow, int endCol) {
+        float left = grid.xs().get(col);
+        float right = grid.xs().get(endCol);
+        float top = grid.ys().get(row);
+        float bottom = grid.ys().get(endRow);
+        return isPartial(true, top, left, right)
+                || isPartial(true, bottom, left, right)
+                || isPartial(false, left, top, bottom)
+                || isPartial(false, right, top, bottom);
+    }
+
+    private static void markBlock(boolean[][] occupied, TableCell block) {
+        int row = Math.max(0, block.getRow());
+        int col = Math.max(0, block.getCol());
+        int endRow = Math.min(occupied.length, row + block.getYMerge() + 1);
+        int endCol = Math.min(occupied[0].length, col + block.getXMerge() + 1);
+        for (int r = row; r < endRow; r++) {
+            for (int c = col; c < endCol; c++) {
+                occupied[r][c] = true;
+            }
+        }
+    }
+
+    private record Coverage(boolean full, float covered, BorderSide style) {
     }
 
     /** Строит итоговые прямоугольники: объединённые растянуты, поглощённые убраны. */

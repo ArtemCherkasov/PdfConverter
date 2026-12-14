@@ -40,6 +40,24 @@ public final class TableFixtures {
         return graph;
     }
 
+    /**
+     * Геометрия большой ячейки из from.pdf: нижняя правая часть без внутренних
+     * линий, разделитель есть только в верхней строке.
+     */
+    public static TableGraph borderlessBottomArea() {
+        TableGraph graph = new TableGraph();
+        graph.addEdge(0, -10, 30, -10);
+        graph.addEdge(0, 0, 30, 0);
+        graph.addEdge(0, 10, 10, 10);
+        graph.addEdge(0, 20, 10, 20);
+        graph.addEdge(0, -10, 0, 20);
+        graph.addEdge(10, -10, 10, 20);
+        graph.addEdge(15, -10, 15, 0);
+        graph.addEdge(20, -10, 20, 0);
+        graph.addEdge(30, -10, 30, 20);
+        return graph;
+    }
+
     private static void addLines(TableGraph graph, boolean horizontal, float... coords) {
         for (float fixed : coords) {
             for (int i = 0; i < coords.length - 1; i++) {

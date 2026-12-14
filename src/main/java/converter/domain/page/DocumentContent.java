@@ -68,12 +68,15 @@ public record DocumentContent(Path source,
         List<PageContent> pages = new ArrayList<>();
         for (int page = 0; page < pageCount; page++) {
             PageGeometry geometry = page < layouts.size() ? layouts.get(page) : PageGeometry.A4;
+            List<TextBlock> pageBlocks = blocksOnPage(body, page);
+            List<TableGraph> pageTables = tablesOnPage(tables, page);
             pages.add(new PageContent(page, geometry,
-                    tablesOnPage(tables, page),
-                    blocksOnPage(body, page),
+                    pageTables,
+                    pageBlocks,
                     imagesOnPage(images, page),
                     new PageDecor(headers.getOrDefault(page, List.of()),
-                            footers.getOrDefault(page, List.of()))));
+                            footers.getOrDefault(page, List.of())),
+                    PageColumns.of(pageBlocks, pageTables, geometry.widthPoints())));
         }
         return new DocumentContent(source, pages, tables, body, images);
     }

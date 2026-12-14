@@ -33,14 +33,25 @@ class DefaultTextBlockBuilderTest {
     }
 
     @Test
-    void keepsTextInTableAreaWithoutCellsAsFreeText() {
-        // Справа снизу в таблице нет ячеек (нет линий), но текст там есть.
+    void keepsTextOutsideTableBoundsAsFreeText() {
+        // Внизу таблицы нет линий и ячеек — текст под её габаритом остаётся свободным.
+        List<TextBlock> blocks = builder.build(0, List.of(
+                chunk("cell", 2, 2, 8, 6, 0),
+                chunk("below", 2, 24, 19, 28, 0)), List.of(partialTable()));
+
+        assertEquals(1, blocks.size());
+        assertEquals(List.of("below"), blocks.get(0).getText());
+    }
+
+    @Test
+    void mergesTextInBorderlessAreaIntoTableCell() {
+        // Справа снизу линий нет, но это часть большой объединённой ячейки:
+        // текст не должен теряться как свободный — его забирает ячейка таблицы.
         List<TextBlock> blocks = builder.build(0, List.of(
                 chunk("cell", 2, 2, 8, 6, 0),
                 chunk("borderless", 12, 14, 19, 18, 0)), List.of(partialTable()));
 
-        assertEquals(1, blocks.size());
-        assertEquals(List.of("borderless"), blocks.get(0).getText());
+        assertEquals(0, blocks.size());
     }
 
     @Test

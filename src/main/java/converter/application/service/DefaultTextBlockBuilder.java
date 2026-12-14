@@ -10,6 +10,8 @@ import converter.domain.text.TextLine;
 import converter.domain.text.TextLines;
 import converter.domain.text.TextNumbering;
 import converter.domain.text.TextSegment;
+import converter.domain.text.TextSpan;
+import converter.domain.text.TextStyle;
 import converter.port.text.TextBlockBuilder;
 
 import java.util.ArrayList;
@@ -398,9 +400,32 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
             }
             text.append(segment.text());
         }
-        return new TextLine(text.toString(), line.style(), line.orientation(),
-                left, top, right, bottom, segments,
+        return new TextLine(text.toString(), styleOfSegments(segments, line.style()),
+                line.orientation(), left, top, right, bottom, segments,
                 line.segments().get(0) == segments.get(0) ? line.numbering() : null);
+    }
+
+    /** Преобладающее начертание по выбранным сегментам строки. */
+    private static TextStyle styleOfSegments(List<TextSegment> segments, TextStyle fallback) {
+        Map<TextStyle, Integer> weights = new HashMap<>();
+        for (TextSegment segment : segments) {
+            if (segment.spans().isEmpty()) {
+                weights.merge(fallback, Math.max(1, segment.text().length()), Integer::sum);
+                continue;
+            }
+            for (TextSpan span : segment.spans()) {
+                weights.merge(span.style(), Math.max(1, span.text().length()), Integer::sum);
+            }
+        }
+        TextStyle best = fallback;
+        int bestWeight = -1;
+        for (Map.Entry<TextStyle, Integer> entry : weights.entrySet()) {
+            if (entry.getValue() > bestWeight) {
+                best = entry.getKey();
+                bestWeight = entry.getValue();
+            }
+        }
+        return best;
     }
 
     /** Абзацы одного потока строк в порядке чтения (сверху вниз вдоль направления). */
@@ -612,7 +637,7 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
                     ? TextAlignment.RIGHT
                     : TextAlignment.LEFT;
             segments.add(new TextSegment(segment.text(), segment.left(), segment.top(),
-                    segment.right(), segment.bottom(), alignment, segment.link()));
+                    segment.right(), segment.bottom(), alignment, segment.link(), segment.spans()));
         }
         return new TextLine(line.text(), line.style(), line.orientation(),
                 line.left(), line.top(), line.right(), line.bottom(), segments, line.numbering());

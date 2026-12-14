@@ -25,8 +25,11 @@ public final class FontNames {
             return TextStyle.DEFAULT.fontName();
         }
         String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.contains("webdings") || lower.contains("wingdings")) {
+            return lower.contains("wingdings") ? "Wingdings" : "Webdings";
+        }
         if (lower.contains("arial")) {
-            return "Arial";
+            return lower.contains("narrow") ? "Arial Narrow" : "Arial";
         }
         if (lower.contains("times")) {
             return "Times New Roman";
@@ -50,6 +53,7 @@ public final class FontNames {
             return "Times New Roman";
         }
         return name.replace('_', ' ')
+                .replaceAll("(?i)^EX CFF ", "")
                 .replaceAll("(?i)[- ]?(Bold|Italic|Oblique|Regular)", "")
                 .trim();
     }

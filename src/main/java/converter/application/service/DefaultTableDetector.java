@@ -41,6 +41,11 @@ public final class DefaultTableDetector implements TableDetector {
             return List.of();
         }
 
+        // Концы линий — тоже вершины: иначе короткий разделитель, упирающийся
+        // в край ячейки, не попадает в граф рёбер и ячейки ошибочно сливаются.
+        addLineEndpoints(vertices, verticals, true);
+        addLineEndpoints(vertices, horizontals, false);
+
         List<int[]> edgePairs = new ArrayList<>();
         Map<Long, LineSegment> styles = new HashMap<>();
         for (LineSegment vertical : verticals) {
@@ -138,6 +143,17 @@ public final class DefaultTableDetector implements TableDetector {
             tables.add(graph);
         }
         return tables;
+    }
+
+    /** Добавляет в общий список вершин начала и концы всех линий одной оси. */
+    private static void addLineEndpoints(List<float[]> vertices, List<LineSegment> lines,
+                                         boolean vertical) {
+        for (LineSegment line : lines) {
+            addUnique(vertices, vertical ? line.fixed() : line.start(),
+                    vertical ? line.start() : line.fixed());
+            addUnique(vertices, vertical ? line.fixed() : line.end(),
+                    vertical ? line.end() : line.fixed());
+        }
     }
 
     /**

@@ -18,5 +18,8 @@ class FontNamesTest {
         assertEquals("Calibri", FontNames.clean("Calibri-Bold"));
         assertEquals("Arial", FontNames.clean("ABCDEF+ArialMT"));
         assertEquals("Times New Roman", FontNames.clean("ABCDEF+TimesNewRomanPSMT"));
+        assertEquals("Arial Narrow", FontNames.clean("EX_CFF_Arial_Narrow"));
+        assertEquals("Arial Narrow", FontNames.clean("EX_CFF_Arial_NarrowBoldIta"));
+        assertEquals("Webdings", FontNames.clean("EX_CFF_Webdings"));
     }
 }

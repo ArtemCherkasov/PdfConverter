@@ -20,18 +20,15 @@ import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblBorders;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblCellMar;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblGrid;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblLayoutType;
-import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblPPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTblWidth;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTc;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTcPr;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTVMerge;
-import org.openxmlformats.schemas.wordprocessingml.x2006.main.STHAnchor;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STHeightRule;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STMerge;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblLayoutType;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblWidth;
-import org.openxmlformats.schemas.wordprocessingml.x2006.main.STVAnchor;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -45,7 +42,7 @@ final class DocxTableRenderer {
     private DocxTableRenderer() {
     }
 
-    /** Добавляет плавающую таблицу на текущую страницу документа. */
+    /** Добавляет таблицу на свою страницу в координатах PDF. */
     static void addTable(XWPFDocument document, TableGraph graph, DocxNumbering numbering) {
         List<TableCell> blocks = graph.getMergeRectangles();
         if (blocks.isEmpty()) {
@@ -202,14 +199,13 @@ final class DocxTableRenderer {
         width.setType(STTblWidth.DXA);
         width.setW(BigInteger.valueOf(Math.max(1, tableWidth)));
 
-        // Абсолютное положение: таблица привязана к странице, как в PDF.
-        CTTblPPr position = properties.isSetTblpPr()
-                ? properties.getTblpPr()
-                : properties.addNewTblpPr();
-        position.setVertAnchor(STVAnchor.PAGE);
-        position.setHorzAnchor(STHAnchor.PAGE);
-        position.setTblpX(BigInteger.valueOf(Math.max(0, DocxUnits.toTwips(bounds.left()))));
-        position.setTblpY(BigInteger.valueOf(Math.max(0, DocxUnits.toTwips(bounds.top()))));
+        // Поток: таблица сдвинута влево на своё место из PDF.
+        CTTblWidth indent = properties.isSetTblInd()
+                ? properties.getTblInd()
+                : properties.addNewTblInd();
+        indent.setType(STTblWidth.DXA);
+        indent.setW(BigInteger.valueOf(Math.max(0,
+                DocxUnits.toTwips(bounds == null ? 0f : bounds.left()))));
 
         CTTblGrid grid = table.getCTTbl().getTblGrid();
         if (grid == null) {
@@ -337,6 +333,20 @@ final class DocxTableRenderer {
                 properties.addNewCantSplit();
             }
         }
+    }
+
+    /** Высота таблицы в twips по той же сетке, что и высоты строк. */
+    static int heightTwips(TableGraph graph) {
+        List<Float> ys = gridCoords(graph, false);
+        if (ys.size() < 2) {
+            return 0;
+        }
+        int total = 0;
+        for (int r = 0; r + 1 < ys.size(); r++) {
+            float points = Math.max(DocxUnits.MIN_LINE_HEIGHT, ys.get(r + 1) - ys.get(r));
+            total += DocxUnits.toTwips(points);
+        }
+        return total;
     }
 
     /** Координаты сетки таблицы по её полным рёбрам (fallback — по ячейкам). */
