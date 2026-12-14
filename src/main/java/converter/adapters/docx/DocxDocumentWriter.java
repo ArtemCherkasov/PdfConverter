@@ -37,7 +37,7 @@ import java.util.List;
 final class DocxDocumentWriter {
 
     /** Допуск объединения фрагментов соседних колонок в одну строку, пункты. */
-    private static final float ROW_TOLERANCE = 4.8f;
+    private static final float ROW_TOLERANCE = 8.0f;
 
     void write(OutputStream out, DocumentContent content) throws IOException {
         try (XWPFDocument document = new XWPFDocument()) {
@@ -82,11 +82,24 @@ final class DocxDocumentWriter {
                 }
             }
         }
-        if (page.columns().multi()) {
-            addColumnsFlow(document, page, horizontal, numbering, imageTwips);
-        } else {
-            addSingleFlow(document, page, horizontal, numbering, imageTwips);
+        // Колонтитулы — плавающими абзацами-рамками с координатами PDF:
+        // так они не уменьшают область тела (Word расширяет поля под
+        // header/footer) и могут перекрываться, как в оригинале.
+        for (TextBlock block : page.decor().header()) {
+            try {
+                DocxTextRenderer.addTextBlock(document, block, numbering);
+            } catch (RuntimeException exception) {
+                // проблемный колонтитул пропускаем
+            }
         }
+        for (TextBlock block : page.decor().footer()) {
+            try {
+                DocxTextRenderer.addTextBlock(document, block, numbering);
+            } catch (RuntimeException exception) {
+                // проблемный колонтитул пропускаем
+            }
+        }
+        addSingleFlow(document, page, horizontal, numbering, imageTwips);
 
         XWPFParagraph end = document.createParagraph();
         end.setSpacingBefore(0);
@@ -101,8 +114,7 @@ final class DocxDocumentWriter {
                     : end.getCTP().addNewPPr();
             section = paragraphProperties.addNewSectPr();
         }
-        addDecor(document, section, page.decor());
-        DocxPageLayoutWriter.applyPageLayout(section, page.geometry(), page.columns());
+        DocxPageLayoutWriter.applyPageLayout(section, page.geometry());
     }
 
     /** Одноколоночная страница: строки текста и таблицы в порядке сверху вниз. */
@@ -209,7 +221,9 @@ final class DocxDocumentWriter {
      */
     private static List<Row> buildRows(List<TextBlock> blocks) {
         List<Piece> pieces = new ArrayList<>();
+        int blockIndex = 0;
         for (TextBlock block : blocks) {
+            blockIndex++;
             for (TextLine line : block.getLines()) {
                 List<TextSegment> segments = line.segments().isEmpty()
                         ? List.of(new TextSegment(line.text(), line.left(), line.top(),
@@ -218,7 +232,7 @@ final class DocxDocumentWriter {
                 TextStyle style = line.style() == null ? TextStyle.DEFAULT : line.style();
                 for (int i = 0; i < segments.size(); i++) {
                     pieces.add(new Piece(segments.get(i), style,
-                            i == 0 ? line.numbering() : null, line.top()));
+                            i == 0 ? line.numbering() : null, line.top(), blockIndex));
                 }
             }
         }
@@ -232,7 +246,7 @@ final class DocxDocumentWriter {
         for (Piece piece : pieces) {
             boolean sameRow = current != null
                     && piece.top() - rowMin <= ROW_TOLERANCE
-                    && !overlaps(current, piece);
+                    && !conflicts(current, piece);
             if (!sameRow) {
                 if (current != null) {
                     rows.add(rowOf(rowTop, current));
@@ -260,9 +274,18 @@ final class DocxDocumentWriter {
         return withHeights;
     }
 
-    /** Пересекается ли новый фрагмент по X с уже набранными в строке. */
-    private static boolean overlaps(List<Piece> row, Piece piece) {
+    /**
+     * Нельзя объединять в одну строку соседние строки одного блока или
+     * пересекающиеся по X фрагменты (иначе табуляция уведёт текст в сторону).
+     */
+    private static boolean conflicts(List<Piece> row, Piece piece) {
         for (Piece other : row) {
+            if (other.block() == piece.block()) {
+                if (Math.abs(piece.top() - other.top()) > 0.5f) {
+                    return true;
+                }
+                continue;
+            }
             float overlap = Math.min(piece.segment().right(), other.segment().right())
                     - Math.max(piece.segment().left(), other.segment().left());
             if (overlap > 1f) {
@@ -288,7 +311,7 @@ final class DocxDocumentWriter {
         float height = natural;
         if (next != null) {
             float pitch = next.top() - row.top();
-            float min = fontSize * 1.02f;
+            float min = fontSize * 0.9f;
             if (pitch > 0f && pitch <= natural * 1.35f) {
                 height = Math.max(min, pitch);
             }
@@ -297,7 +320,8 @@ final class DocxDocumentWriter {
                 DocxUnits.toTwips(height));
     }
 
-    private record Piece(TextSegment segment, TextStyle style, Numbering numbering, float top) {
+    private record Piece(TextSegment segment, TextStyle style, Numbering numbering, float top,
+                         int block) {
     }
 
     private record Row(float top, List<DocxTextRenderer.FlowPiece> pieces, int heightTwips) {

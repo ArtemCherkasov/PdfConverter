@@ -43,7 +43,7 @@ public final class DefaultTextBinder implements TextBinder {
         int orientation = dominantOrientation(inside);
         List<TextLine> lines = new ArrayList<>();
         for (TextLine line : TextLines.group(inside, orientation)) {
-            lines.add(TextNumbering.detect(line));
+            lines.add(line);
         }
         if (lines.isEmpty()) {
             return;

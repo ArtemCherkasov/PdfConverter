@@ -152,7 +152,7 @@ class DefaultTextBlockBuilderTest {
     }
 
     @Test
-    void startsNewBlockAtNumberedHeading() {
+    void keepsNumberedHeadingTextForStyledLayout() {
         List<TextBlock> blocks = builder.build(0, List.of(
                 chunk("Введение", 10, 10, 60, 18, 0),
                 chunk("3.3.2.1. Пожар", 10, 22, 80, 30, 0),
@@ -160,22 +160,16 @@ class DefaultTextBlockBuilderTest {
 
         assertEquals(2, blocks.size());
         assertEquals(List.of("Введение"), blocks.get(0).getText());
-        assertEquals(List.of("Пожар", "Тело абзаца"), blocks.get(1).getText());
-        Numbering numbering = blocks.get(1).getLines().get(0).numbering();
-        assertNotNull(numbering);
-        assertEquals(List.of(3, 3, 2, 1), numbering.values());
+        assertEquals(List.of("3.3.2.1. Пожар", "Тело абзаца"), blocks.get(1).getText());
     }
 
     @Test
-    void stripsBulletMarkerIntoNumbering() {
+    void keepsBulletMarkerAsText() {
         List<TextBlock> blocks = builder.build(0, List.of(
                 chunk("■ Первый пункт списка", 10, 10, 150, 18, 0)), List.of());
 
         assertEquals(1, blocks.size());
-        assertEquals(List.of("Первый пункт списка"), blocks.get(0).getText());
-        Numbering numbering = blocks.get(0).getLines().get(0).numbering();
-        assertNotNull(numbering);
-        assertTrue(numbering.bullet());
+        assertEquals(List.of("■ Первый пункт списка"), blocks.get(0).getText());
     }
 
     @Test

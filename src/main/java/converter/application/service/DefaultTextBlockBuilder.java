@@ -451,13 +451,11 @@ public final class DefaultTextBlockBuilder implements TextBlockBuilder {
     }
 
     /**
-     * Черновик абзаца: маркер списка или номер пункта снимаются с первой
-     * строки и сохраняются в её нумерации для DOCX.
+     * Черновик абзаца: текст остаётся как в PDF, включая маркеры и номера,
+     * чтобы не терять их стиль и позицию при сборке строк с колонками.
      */
     private static BlockDraft draft(List<TextLine> lines, int orientation) {
-        List<TextLine> prepared = new ArrayList<>(lines);
-        prepared.set(0, TextNumbering.detect(prepared.get(0)));
-        return new BlockDraft(prepared, orientation);
+        return new BlockDraft(lines, orientation);
     }
 
     /** Порог «узкой» строки — половина медианной длины строки потока; 0 — не применяем. */

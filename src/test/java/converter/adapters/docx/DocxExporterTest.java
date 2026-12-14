@@ -344,7 +344,7 @@ class DocxExporterTest {
     }
 
     @Test
-    void writesHeaderAndFooterFromPageDecor() throws IOException {
+    void writesDecorLinesInFlowAtTheirY() throws IOException {
         TextStyle style = TextStyle.DEFAULT;
         TextBlock header = new TextBlock(0, 0, 0, 200, 10, 0, List.of(
                 new TextLine("-*- Demonstration Powered by HP Exstream 12/02/2026, "
@@ -357,12 +357,16 @@ class DocxExporterTest {
                 List.of(), List.of(header, footer), List.of()));
 
         XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(out.toByteArray()));
-        assertEquals(1, document.getHeaderList().size());
-        assertEquals(1, document.getFooterList().size());
-        assertTrue(document.getHeaderList().get(0).getText().contains("Demonstration"));
-        assertTrue(document.getFooterList().get(0).getText().contains("Страница 1 из 4"));
-        assertTrue(document.getParagraphs().stream()
-                .noneMatch(paragraph -> paragraph.getText().contains("Demonstration")));
+        assertTrue(document.getHeaderList().isEmpty());
+        assertTrue(document.getFooterList().isEmpty());
+        XWPFParagraph footerParagraph = paragraph(document, "Страница 1 из 4");
+        assertTrue(footerParagraph.getCTP().getPPr().isSetFramePr());
+        assertEquals(BigInteger.valueOf(16400),
+                footerParagraph.getCTP().getPPr().getFramePr().getY()); // 820 pt * 20
+        XWPFParagraph headerParagraph = paragraph(document,
+                "-*- Demonstration Powered by HP Exstream 12/02/2026, "
+                        + "Version 9.0.105 64-bit (DBCS) -*-");
+        assertTrue(headerParagraph.getCTP().getPPr().isSetFramePr());
     }
 
     @Test

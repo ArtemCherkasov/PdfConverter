@@ -108,16 +108,18 @@ final class DocxTextRenderer {
                 tab.setText("\t");
             }
             FlowPiece piece = ordered.get(i);
+            if (ordered.size() > 1 && piece.numbering() != null) {
+                XWPFRun label = paragraph.createRun();
+                DocxStyleMapper.applyStyle(label, piece.style());
+                label.setText(piece.numbering().label());
+            }
             int shift = Math.max(0, Math.round((rowTop - piece.top()) * 2f));
             addSegmentRuns(paragraph, piece.segment(), piece.style(),
                     piece.segment().right() - piece.segment().left(), shift);
         }
         Numbering item = null;
-        for (FlowPiece piece : ordered) {
-            if (piece.numbering() != null) {
-                item = piece.numbering();
-                break;
-            }
+        if (ordered.size() == 1) {
+            item = ordered.get(0).numbering();
         }
         DocxStyleMapper.applyMarkStyle(paragraph, first.style());
         applyNumbering(paragraph, item, numbering);
@@ -285,8 +287,9 @@ final class DocxTextRenderer {
 
     /**
      * Межстрочный интервал в ячейке: Word-интервал “множитель” (lineRule=auto),
-     * подобранный так, чтобы все строки PDF поместились в высоту строки таблицы.
-     * В отличие от “точно”, множитель не обрезает верх/низ глифов.
+     * подобранный так, чтобы строки PDF заполняли высоту строки таблицы.
+     * Одинарный интервал Word для большинства шрифтов ≈ 1.15 кегля (Arial,
+     * Arial Narrow и др.), поэтому множитель считается от этой величины.
      */
     private static int lineSpacingUnits(TableCell block, TextStyle style, int lineCount) {
         boolean vertical = block.getTextOrientation() == 90 || block.getTextOrientation() == 270;
@@ -294,10 +297,9 @@ final class DocxTextRenderer {
         float pitch = available / Math.max(1, lineCount);
         pitch = Math.min(pitch, style.fontSize() * 1.15f);
         pitch = Math.max(1f, pitch);
-        // Одинарный интервал Word ≈ 1.34 кегля; запас не даёт строке вырасти.
-        float single = style.fontSize() * 1.34f;
-        int units = Math.round(240f * pitch / single);
-        return Math.max(20, units);
+        float single = style.fontSize() * 1.15f;
+        int units = (int) Math.floor(240f * pitch / single);
+        return Math.max(20, Math.min(240, units));
     }
 
     /** Переносит строки текста, начертание, поворот и выравнивание в ячейку DOCX. */

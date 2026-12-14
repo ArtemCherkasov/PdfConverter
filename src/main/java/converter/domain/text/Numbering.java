@@ -22,4 +22,22 @@ public record Numbering(int level, boolean bullet, String marker, List<Integer> 
     public static Numbering decimal(List<Integer> values) {
         return new Numbering(Math.max(0, values.size() - 1), false, null, values);
     }
+
+    /** Текстовая метка нумерации: маркер списка или «15.1. ». */
+    public String label() {
+        if (bullet) {
+            return (marker == null || marker.isBlank() ? "•" : marker) + " ";
+        }
+        if (values.isEmpty()) {
+            return "";
+        }
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < values.size(); i++) {
+            if (i > 0) {
+                text.append('.');
+            }
+            text.append(values.get(i));
+        }
+        return text.append(". ").toString();
+    }
 }
